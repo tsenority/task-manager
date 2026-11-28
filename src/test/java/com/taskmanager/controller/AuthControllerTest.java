@@ -11,8 +11,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.taskmanager.dto.LoginRequest;
+import com.taskmanager.dto.LoginResponse;
 import com.taskmanager.dto.RegisterRequest;
 import com.taskmanager.dto.UserResponse;
+import com.taskmanager.TestJwtSecret;
+import com.taskmanager.config.SecurityConfig;
+import com.taskmanager.config.JwtSecretConfiguration;
 import com.taskmanager.exception.DuplicateAccountException;
 import com.taskmanager.exception.InvalidCredentialsException;
 import com.taskmanager.service.AuthService;
@@ -22,10 +26,14 @@ import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
-@WebMvcTest(AuthController.class)
+@WebMvcTest(
+        value = AuthController.class,
+        properties = "security.jwt.secret=" + TestJwtSecret.BASE64)
+@Import({SecurityConfig.class, JwtSecretConfiguration.class})
 class AuthControllerTest {
 
     @Autowired
@@ -126,7 +134,7 @@ class AuthControllerTest {
     @Test
     void loginReturnsOkAndNeverIncludesCredentials() throws Exception {
         when(authService.login(any(LoginRequest.class)))
-                .thenReturn(new UserResponse(1L, "alice", "alice@example.com"));
+                .thenReturn(new LoginResponse(1L, "alice", "alice@example.com", "test-token", "Bearer", 900L));
 
         mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -135,6 +143,9 @@ class AuthControllerTest {
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.username").value("alice"))
+                .andExpect(jsonPath("$.accessToken").value("test-token"))
+                .andExpect(jsonPath("$.tokenType").value("Bearer"))
+                .andExpect(jsonPath("$.expiresIn").value(900))
                 .andExpect(jsonPath("$.password").doesNotExist())
                 .andExpect(jsonPath("$.passwordHash").doesNotExist());
 

@@ -1,6 +1,7 @@
 package com.taskmanager.controller;
 
 import com.taskmanager.dto.LoginRequest;
+import com.taskmanager.dto.LoginResponse;
 import com.taskmanager.dto.RegisterRequest;
 import com.taskmanager.dto.UserResponse;
 import com.taskmanager.service.AuthService;
@@ -28,7 +29,7 @@ public class AuthController {
     }
 
     @PostMapping("/login")
-    public UserResponse login(@Valid @RequestBody LoginRequest request) {
+    public LoginResponse login(@Valid @RequestBody LoginRequest request) {
         return authService.login(request);
     }
 }
