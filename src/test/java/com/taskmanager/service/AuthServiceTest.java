@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.taskmanager.dto.LoginRequest;
+import com.taskmanager.dto.LoginResponse;
 import com.taskmanager.dto.RegisterRequest;
 import com.taskmanager.dto.UserResponse;
 import com.taskmanager.entity.User;
@@ -33,6 +34,9 @@ class AuthServiceTest {
     @Mock
     private UserRepository userRepository;
 
+    @Mock
+    private JwtTokenService jwtTokenService;
+
     private PasswordEncoder passwordEncoder;
 
     private AuthService authService;
@@ -40,7 +44,7 @@ class AuthServiceTest {
     @BeforeEach
     void setUp() {
         passwordEncoder = new BCryptPasswordEncoder(4);
-        authService = new AuthService(userRepository, passwordEncoder);
+        authService = new AuthService(userRepository, passwordEncoder, jwtTokenService);
     }
 
     @Test
@@ -129,10 +133,18 @@ class AuthServiceTest {
         user.setId(42L);
         when(userRepository.findByUsername("Alice")).thenReturn(Optional.of(user));
 
-        UserResponse response = authService.login(new LoginRequest(" Alice ", "correct horse"));
+        when(jwtTokenService.issueToken(user)).thenReturn("signed-test-token");
+        when(jwtTokenService.expiresInSeconds()).thenReturn(900L);
 
-        assertThat(response).isEqualTo(new UserResponse(42L, "Alice", "alice@example.com"));
-        assertThat(response.toString()).doesNotContain(hash).doesNotContain("correct horse");
+        LoginResponse response = authService.login(new LoginRequest(" Alice ", "correct horse"));
+
+        assertThat(response).isEqualTo(new LoginResponse(
+                42L, "Alice", "alice@example.com", "signed-test-token", "Bearer", 900L));
+        assertThat(response.toString())
+                .doesNotContain(hash)
+                .doesNotContain("correct horse")
+                .doesNotContain("signed-test-token")
+                .contains("[REDACTED]");
     }
 
     @Test
@@ -153,7 +165,7 @@ class AuthServiceTest {
     @Test
     void unknownUsernamePerformsBcryptComparisonAgainstDummyHash() {
         PasswordEncoder encoder = org.mockito.Mockito.spy(new BCryptPasswordEncoder(4));
-        AuthService service = new AuthService(userRepository, encoder);
+        AuthService service = new AuthService(userRepository, encoder, jwtTokenService);
         when(userRepository.findByUsername("missing")).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.login(new LoginRequest("missing", "incorrect password")))

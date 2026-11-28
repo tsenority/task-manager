@@ -19,6 +19,9 @@ import com.taskmanager.entity.Task;
 import com.taskmanager.entity.User;
 import com.taskmanager.enums.TaskPriority;
 import com.taskmanager.enums.TaskStatus;
+import com.taskmanager.TestJwtSecret;
+import com.taskmanager.config.SecurityConfig;
+import com.taskmanager.config.JwtSecretConfiguration;
 import com.taskmanager.exception.TaskNotFoundException;
 import com.taskmanager.exception.UserNotFoundException;
 import com.taskmanager.service.TaskService;
@@ -31,10 +34,16 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.security.test.context.support.WithMockUser;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
-@WebMvcTest(TaskController.class)
+@WebMvcTest(
+        value = TaskController.class,
+        properties = "security.jwt.secret=" + TestJwtSecret.BASE64)
+@Import({SecurityConfig.class, JwtSecretConfiguration.class})
+@WithMockUser(username = "1")
 class TaskControllerTest {
 
     @Autowired
@@ -48,7 +57,7 @@ class TaskControllerTest {
         Task task = task(10L);
         when(taskService.getTasks(1L)).thenReturn(List.of(task));
 
-        MvcResult result = mockMvc.perform(get("/api/users/1/tasks"))
+        MvcResult result = mockMvc.perform(get("/api/tasks"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].id").value(10))
                 .andExpect(jsonPath("$[0].title").value("Original task"))
@@ -67,7 +76,7 @@ class TaskControllerTest {
         Task savedTask = task(10L);
         when(taskService.createTask(eq(1L), any(Task.class))).thenReturn(savedTask);
 
-        MvcResult result = mockMvc.perform(post("/api/users/1/tasks")
+        MvcResult result = mockMvc.perform(post("/api/tasks")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -83,7 +92,7 @@ class TaskControllerTest {
                                 """))
                 .andExpect(status().isCreated())
                 .andExpect(header().string("Location",
-                        org.hamcrest.Matchers.endsWith("/api/users/1/tasks/10")))
+                        org.hamcrest.Matchers.endsWith("/api/tasks/10")))
                 .andExpect(jsonPath("$.id").value(10))
                 .andExpect(jsonPath("$.title").value("Original task"))
                 .andExpect(jsonPath("$.createdAt").value("2026-11-27T18:00:00"))
@@ -108,7 +117,7 @@ class TaskControllerTest {
     void createTaskAllowsMaximumFieldLengths() throws Exception {
         when(taskService.createTask(eq(1L), any(Task.class))).thenReturn(task(10L));
 
-        mockMvc.perform(post("/api/users/1/tasks")
+        mockMvc.perform(post("/api/tasks")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"title":"%s","description":"%s"}
@@ -122,7 +131,7 @@ class TaskControllerTest {
     void createTaskAllowsOmittedOptionalFieldsAndPreservesCreateDefaults() throws Exception {
         when(taskService.createTask(eq(1L), any(Task.class))).thenReturn(task(10L));
 
-        mockMvc.perform(post("/api/users/1/tasks")
+        mockMvc.perform(post("/api/tasks")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"title\":\"Optional fields\"}"))
                 .andExpect(status().isCreated());
@@ -141,7 +150,7 @@ class TaskControllerTest {
                 "{\"title\":null}",
                 "{\"title\":\"\"}",
                 "{\"title\":\"   \"}")) {
-            mockMvc.perform(post("/api/users/1/tasks")
+            mockMvc.perform(post("/api/tasks")
                             .contentType(MediaType.APPLICATION_JSON)
                             .content(requestBody))
                     .andExpect(status().isBadRequest())
@@ -156,7 +165,7 @@ class TaskControllerTest {
     void oversizedTitleAndDescriptionAreRejectedWithoutEchoingSubmittedValues() throws Exception {
         String title = "t".repeat(101);
         String description = "d".repeat(501);
-        MvcResult result = mockMvc.perform(post("/api/users/1/tasks")
+        MvcResult result = mockMvc.perform(post("/api/tasks")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"title":"%s","description":"%s"}
@@ -175,7 +184,7 @@ class TaskControllerTest {
 
     @Test
     void invalidEnumValueIsRejectedBeforeCallingService() throws Exception {
-        MvcResult result = mockMvc.perform(post("/api/users/1/tasks")
+        MvcResult result = mockMvc.perform(post("/api/tasks")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"title\":\"Valid title\",\"status\":\"NOT_A_STATUS\"}"))
                 .andExpect(status().isBadRequest())
@@ -186,7 +195,7 @@ class TaskControllerTest {
 
         assertThat(result.getResponse().getContentAsString()).doesNotContain("NOT_A_STATUS");
 
-        mockMvc.perform(put("/api/users/1/tasks/10")
+        mockMvc.perform(put("/api/tasks/10")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -206,7 +215,7 @@ class TaskControllerTest {
     void getTaskReturnsTheRequestedTaskWithoutUserData() throws Exception {
         when(taskService.getTask(1L, 10L)).thenReturn(task(10L));
 
-        MvcResult result = mockMvc.perform(get("/api/users/1/tasks/10"))
+        MvcResult result = mockMvc.perform(get("/api/tasks/10"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(10))
                 .andExpect(jsonPath("$.title").value("Original task"))
@@ -231,7 +240,7 @@ class TaskControllerTest {
         updatedTask.setId(10L);
         when(taskService.updateTask(eq(1L), eq(10L), any(Task.class))).thenReturn(updatedTask);
 
-        MvcResult result = mockMvc.perform(put("/api/users/1/tasks/10")
+        MvcResult result = mockMvc.perform(put("/api/tasks/10")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -261,7 +270,7 @@ class TaskControllerTest {
 
     @Test
     void deleteTaskReturnsNoContentAndDelegatesPathIds() throws Exception {
-        mockMvc.perform(delete("/api/users/1/tasks/10"))
+        mockMvc.perform(delete("/api/tasks/10"))
                 .andExpect(status().isNoContent())
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
                         .string(""));
@@ -271,12 +280,12 @@ class TaskControllerTest {
 
     @Test
     void missingUserReturnsNotFound() throws Exception {
-        when(taskService.getTasks(99L)).thenThrow(new UserNotFoundException(99L));
+        when(taskService.getTasks(1L)).thenThrow(new UserNotFoundException(1L));
 
-        mockMvc.perform(get("/api/users/99/tasks"))
+        mockMvc.perform(get("/api/tasks"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.status").value(404))
-                .andExpect(jsonPath("$.detail").value("User not found: 99"))
+                .andExpect(jsonPath("$.detail").value("User not found: 1"))
                 .andExpect(jsonPath("$.fieldErrors").isEmpty());
     }
 
@@ -284,7 +293,7 @@ class TaskControllerTest {
     void missingOrUnownedTaskReturnsNotFound() throws Exception {
         when(taskService.getTask(1L, 99L)).thenThrow(new TaskNotFoundException(99L));
 
-        mockMvc.perform(get("/api/users/1/tasks/99"))
+        mockMvc.perform(get("/api/tasks/99"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.status").value(404))
                 .andExpect(jsonPath("$.detail").value("Task not found: 99"))
@@ -293,7 +302,7 @@ class TaskControllerTest {
 
     @Test
     void invalidUpdateReturnsBadRequest() throws Exception {
-        mockMvc.perform(put("/api/users/1/tasks/10")
+        mockMvc.perform(put("/api/tasks/10")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -312,7 +321,7 @@ class TaskControllerTest {
 
     @Test
     void malformedRequestBodyReturnsBadRequest() throws Exception {
-        mockMvc.perform(post("/api/users/1/tasks")
+        mockMvc.perform(post("/api/tasks")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"title\":"))
                 .andExpect(status().isBadRequest())
@@ -325,7 +334,7 @@ class TaskControllerTest {
     void unexpectedServiceFailureReturnsSanitizedInternalServerError() throws Exception {
         when(taskService.getTasks(1L)).thenThrow(new IllegalStateException("internal-secret-value"));
 
-        MvcResult result = mockMvc.perform(get("/api/users/1/tasks"))
+        MvcResult result = mockMvc.perform(get("/api/tasks"))
                 .andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$.status").value(500))
                 .andExpect(jsonPath("$.detail").value("An unexpected error occurred."))
@@ -341,7 +350,7 @@ class TaskControllerTest {
     void illegalArgumentMessageIsNotExposedToClient() throws Exception {
         when(taskService.getTasks(1L)).thenThrow(new IllegalArgumentException("internal-validation-detail"));
 
-        MvcResult result = mockMvc.perform(get("/api/users/1/tasks"))
+        MvcResult result = mockMvc.perform(get("/api/tasks"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.detail").value("Invalid task request."))
                 .andReturn();
@@ -352,7 +361,7 @@ class TaskControllerTest {
 
     @Test
     void standardSpringMvcMethodNotAllowedStatusIsPreserved() throws Exception {
-        mockMvc.perform(post("/api/users/1/tasks/10"))
+        mockMvc.perform(post("/api/tasks/10"))
                 .andExpect(status().isMethodNotAllowed())
                 .andExpect(jsonPath("$.status").value(405))
                 .andExpect(jsonPath("$.fieldErrors").isEmpty());
