@@ -163,11 +163,15 @@ class JwtAuthenticationIntegrationTest {
 
         mockMvc.perform(withBearer(get("/api/tasks"), aliceToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].id").value(taskId))
-                .andExpect(jsonPath("$[0].title").value("Alice task"));
+                .andExpect(jsonPath("$.content[0].id").value(taskId))
+                .andExpect(jsonPath("$.content[0].title").value("Alice task"))
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(20));
         mockMvc.perform(withBearer(get("/api/tasks"), bobToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$").isEmpty());
+                .andExpect(jsonPath("$.content").isEmpty())
+                .andExpect(jsonPath("$.totalElements").value(0));
 
         mockMvc.perform(withBearer(get("/api/tasks/" + taskId), bobToken))
                 .andExpect(status().isNotFound());
@@ -216,6 +220,59 @@ class JwtAuthenticationIntegrationTest {
                 .andExpect(header().exists(HttpHeaders.ACCESS_CONTROL_ALLOW_HEADERS));
     }
 
+    @Test
+    void combinedSearchFiltersSortingAndPaginationRemainScopedToPrincipal() throws Exception {
+        String aliceToken = login("alice");
+        String bobToken = login("bob");
+        createTask(aliceToken, "Launch Checklist", "Confirm readiness", "IN_PROGRESS", "HIGH");
+        createTask(aliceToken, "Launch Follow-up", "Review dependencies", "IN_PROGRESS", "HIGH");
+        createTask(aliceToken, "Launch archived", "Old checklist", "COMPLETED", "HIGH");
+        createTask(bobToken, "Launch foreign", "Confirm readiness", "IN_PROGRESS", "HIGH");
+
+        mockMvc.perform(withBearer(get(
+                        "/api/tasks?search=LAUNCH&status=in_progress&priority=high&sortBy=title&direction=asc&page=1&size=1"),
+                        aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].title").value("Launch Follow-up"))
+                .andExpect(jsonPath("$.page").value(1))
+                .andExpect(jsonPath("$.size").value(1))
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.first").value(false))
+                .andExpect(jsonPath("$.last").value(true));
+    }
+
+    @Test
+    void emptySearchIsIgnoredAndInvalidQueryParametersReturnProblemDetail400() throws Exception {
+        String token = login("alice");
+        createTask(token, "Task", "Description", "TODO", "MEDIUM");
+
+        mockMvc.perform(withBearer(get("/api/tasks").param("search", "   "), token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1));
+
+        for (String invalidQuery : new String[] {
+            "search=" + "x".repeat(101),
+            "page=-1",
+            "page=21474837&size=100",
+            "page=not-a-number",
+            "size=0",
+            "size=101",
+            "status=NOT_A_STATUS",
+            "priority=URGENT",
+            "sortBy=password",
+            "direction=sideways"
+        }) {
+            mockMvc.perform(withBearer(get("/api/tasks?" + invalidQuery), token))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.status").value(400))
+                    .andExpect(jsonPath("$.detail").value("Invalid task query parameters."))
+                    .andExpect(jsonPath("$.fieldErrors").isArray())
+                    .andExpect(jsonPath("$.fieldErrors").isNotEmpty());
+        }
+    }
+
     private String login(String username) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -225,6 +282,16 @@ class JwtAuthenticationIntegrationTest {
                 .andExpect(status().isOk())
                 .andReturn();
         return JsonPath.read(result.getResponse().getContentAsString(), "$.accessToken");
+    }
+
+    private void createTask(
+            String token, String title, String description, String status, String priority) throws Exception {
+        mockMvc.perform(withBearer(post("/api/tasks")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"title":"%s","description":"%s","status":"%s","priority":"%s"}
+                                """.formatted(title, description, status, priority)), token))
+                .andExpect(status().isCreated());
     }
 
     private void expectUnauthorized(String token) throws Exception {

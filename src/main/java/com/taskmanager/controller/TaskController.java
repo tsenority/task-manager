@@ -1,5 +1,7 @@
 package com.taskmanager.controller;
 
+import com.taskmanager.dto.TaskPageResponse;
+import com.taskmanager.dto.TaskQuery;
 import com.taskmanager.dto.TaskRequest;
 import com.taskmanager.dto.TaskResponse;
 import com.taskmanager.entity.Task;
@@ -7,7 +9,6 @@ import com.taskmanager.service.TaskService;
 import jakarta.validation.Valid;
 import jakarta.validation.groups.Default;
 import java.net.URI;
-import java.util.List;
 import org.springframework.security.core.Authentication;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
@@ -18,6 +19,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
@@ -32,10 +34,17 @@ public class TaskController {
     }
 
     @GetMapping
-    public List<TaskResponse> getTasks(Authentication authentication) {
-        return taskService.getTasks(userId(authentication)).stream()
-                .map(TaskResponse::from)
-                .toList();
+    public TaskPageResponse getTasks(
+            Authentication authentication,
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String priority,
+            @RequestParam(required = false) String sortBy,
+            @RequestParam(required = false) String direction,
+            @RequestParam(required = false) String page,
+            @RequestParam(required = false) String size) {
+        TaskQuery query = TaskQuery.from(search, status, priority, sortBy, direction, page, size);
+        return TaskPageResponse.from(taskService.searchTasks(userId(authentication), query));
     }
 
     @PostMapping
