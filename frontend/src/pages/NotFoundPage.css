@@ -1,0 +1,20 @@
+.not-found-page {
+  width: min(100%, 680px);
+  margin: auto 0;
+}
+
+.home-link {
+  display: inline-block;
+  margin-top: 28px;
+  border-radius: 8px;
+  padding: 11px 16px;
+  background: #3157d5;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.home-link:hover {
+  background: #2446bc;
+}

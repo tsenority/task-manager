@@ -1,22 +1,24 @@
-import './App.css'
+import { Route, Routes } from 'react-router-dom'
+import AppLayout from './components/AppLayout.jsx'
+import DashboardPage from './pages/DashboardPage.jsx'
+import HomePage from './pages/HomePage.jsx'
+import LoginPage from './pages/LoginPage.jsx'
+import NotFoundPage from './pages/NotFoundPage.jsx'
+import RegisterPage from './pages/RegisterPage.jsx'
+import TasksPage from './pages/TasksPage.jsx'
 
 function App() {
   return (
-    <main className="welcome">
-      <header className="site-header">
-        <span className="brand-mark" aria-hidden="true">T</span>
-        <span className="brand-name">Task Manager</span>
-      </header>
-      <section className="welcome-content" aria-labelledby="welcome-title">
-        <p className="eyebrow">A clearer day starts here</p>
-        <h1 id="welcome-title">Make room for what matters.</h1>
-        <p className="welcome-description">
-          Welcome to Task Manager. A simple, focused space to help you stay
-          organized.
-        </p>
-      </section>
-      <footer className="site-footer">Simple by design.</footer>
-    </main>
+    <Routes>
+      <Route element={<AppLayout />}>
+        <Route index element={<HomePage />} />
+        <Route path="login" element={<LoginPage />} />
+        <Route path="register" element={<RegisterPage />} />
+        <Route path="dashboard" element={<DashboardPage />} />
+        <Route path="tasks" element={<TasksPage />} />
+        <Route path="*" element={<NotFoundPage />} />
+      </Route>
+    </Routes>
   )
 }
 
