@@ -152,6 +152,52 @@ class TaskRepositoryTest {
         assertThat(result.getNumber()).isEqualTo(1);
     }
 
+    @Test
+    void statisticsAggregateIsOwnerScopedAndHandlesOverdueBoundariesAndEmptyUsers() {
+        LocalDate today = LocalDate.of(2026, 11, 28);
+        User owner = saveUser("statistics-owner");
+        User other = saveUser("statistics-other");
+        User empty = saveUser("statistics-empty");
+        taskRepository.saveAndFlush(createTask(
+                "Pending overdue", null, TaskStatus.TODO, TaskPriority.HIGH, today.minusDays(1), owner));
+        taskRepository.saveAndFlush(createTask(
+                "In progress due today", null, TaskStatus.IN_PROGRESS, TaskPriority.HIGH, today, owner));
+        taskRepository.saveAndFlush(createTask(
+                "Completed overdue", null, TaskStatus.COMPLETED, TaskPriority.HIGH, today.minusDays(1), owner));
+        taskRepository.saveAndFlush(createTask(
+                "Pending without due date", null, TaskStatus.TODO, TaskPriority.LOW, null, owner));
+        taskRepository.saveAndFlush(createTask(
+                "Other user's task", null, TaskStatus.TODO, TaskPriority.HIGH, today.minusDays(1), other));
+
+        var statistics = taskRepository.getStatisticsByUserId(
+                owner.getId(),
+                today,
+                TaskStatus.COMPLETED,
+                TaskStatus.TODO,
+                TaskStatus.IN_PROGRESS,
+                TaskPriority.HIGH);
+        var emptyStatistics = taskRepository.getStatisticsByUserId(
+                empty.getId(),
+                today,
+                TaskStatus.COMPLETED,
+                TaskStatus.TODO,
+                TaskStatus.IN_PROGRESS,
+                TaskPriority.HIGH);
+
+        assertThat(statistics.getTotalTasks()).isEqualTo(4L);
+        assertThat(statistics.getCompletedTasks()).isEqualTo(1L);
+        assertThat(statistics.getPendingTasks()).isEqualTo(2L);
+        assertThat(statistics.getInProgressTasks()).isEqualTo(1L);
+        assertThat(statistics.getOverdueTasks()).isEqualTo(1L);
+        assertThat(statistics.getHighPriorityTasks()).isEqualTo(3L);
+        assertThat(emptyStatistics.getTotalTasks()).isZero();
+        assertThat(emptyStatistics.getCompletedTasks()).isZero();
+        assertThat(emptyStatistics.getPendingTasks()).isZero();
+        assertThat(emptyStatistics.getInProgressTasks()).isZero();
+        assertThat(emptyStatistics.getOverdueTasks()).isZero();
+        assertThat(emptyStatistics.getHighPriorityTasks()).isZero();
+    }
+
     private User saveUser(String prefix) {
         return userRepository.saveAndFlush(new User(prefix, prefix + "@example.com", "password"));
     }

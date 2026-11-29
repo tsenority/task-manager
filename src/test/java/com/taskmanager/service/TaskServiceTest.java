@@ -7,6 +7,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.taskmanager.dto.TaskStatisticsResponse;
 import com.taskmanager.entity.Task;
 import com.taskmanager.entity.User;
 import com.taskmanager.enums.TaskPriority;
@@ -14,15 +15,19 @@ import com.taskmanager.enums.TaskStatus;
 import com.taskmanager.exception.TaskNotFoundException;
 import com.taskmanager.exception.UserNotFoundException;
 import com.taskmanager.repository.TaskRepository;
+import com.taskmanager.repository.TaskStatisticsProjection;
 import com.taskmanager.repository.UserRepository;
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -35,15 +40,76 @@ class TaskServiceTest {
     @Mock
     private UserRepository userRepository;
 
-    @InjectMocks
+    @Mock
+    private TaskStatisticsProjection statisticsProjection;
+
     private TaskService taskService;
 
     private User owner;
 
     @BeforeEach
     void setUp() {
+        taskService = new TaskService(
+                taskRepository,
+                userRepository,
+                Clock.fixed(Instant.parse("2026-11-28T12:00:00Z"), ZoneOffset.UTC));
         owner = new User("owner", "owner@example.com", "password");
         owner.setId(1L);
+    }
+
+    @Test
+    void getStatisticsMapsOwnerScopedAggregateAndRoundsCompletionRate() {
+        when(userRepository.findById(owner.getId())).thenReturn(Optional.of(owner));
+        when(taskRepository.getStatisticsByUserId(
+                        owner.getId(),
+                        LocalDate.of(2026, 11, 28),
+                        TaskStatus.COMPLETED,
+                        TaskStatus.TODO,
+                        TaskStatus.IN_PROGRESS,
+                        TaskPriority.HIGH))
+                .thenReturn(statisticsProjection);
+        when(statisticsProjection.getTotalTasks()).thenReturn(6L);
+        when(statisticsProjection.getCompletedTasks()).thenReturn(1L);
+        when(statisticsProjection.getPendingTasks()).thenReturn(2L);
+        when(statisticsProjection.getInProgressTasks()).thenReturn(3L);
+        when(statisticsProjection.getOverdueTasks()).thenReturn(1L);
+        when(statisticsProjection.getHighPriorityTasks()).thenReturn(4L);
+
+        TaskStatisticsResponse result = taskService.getStatistics(owner.getId());
+
+        assertThat(result).isEqualTo(new TaskStatisticsResponse(
+                6, 1, 2, 3, 1, 4, new BigDecimal("16.67")));
+        verify(taskRepository).getStatisticsByUserId(
+                owner.getId(),
+                LocalDate.of(2026, 11, 28),
+                TaskStatus.COMPLETED,
+                TaskStatus.TODO,
+                TaskStatus.IN_PROGRESS,
+                TaskPriority.HIGH);
+    }
+
+    @Test
+    void getStatisticsReturnsZeroCountsAndScaledRateWhenUserHasNoTasks() {
+        when(userRepository.findById(owner.getId())).thenReturn(Optional.of(owner));
+        when(taskRepository.getStatisticsByUserId(
+                        owner.getId(),
+                        LocalDate.of(2026, 11, 28),
+                        TaskStatus.COMPLETED,
+                        TaskStatus.TODO,
+                        TaskStatus.IN_PROGRESS,
+                        TaskPriority.HIGH))
+                .thenReturn(statisticsProjection);
+        when(statisticsProjection.getTotalTasks()).thenReturn(0L);
+        when(statisticsProjection.getCompletedTasks()).thenReturn(0L);
+        when(statisticsProjection.getPendingTasks()).thenReturn(0L);
+        when(statisticsProjection.getInProgressTasks()).thenReturn(0L);
+        when(statisticsProjection.getOverdueTasks()).thenReturn(0L);
+        when(statisticsProjection.getHighPriorityTasks()).thenReturn(0L);
+
+        TaskStatisticsResponse result = taskService.getStatistics(owner.getId());
+
+        assertThat(result).isEqualTo(new TaskStatisticsResponse(
+                0, 0, 0, 0, 0, 0, new BigDecimal("0.00")));
     }
 
     @Test

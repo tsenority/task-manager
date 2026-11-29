@@ -207,6 +207,39 @@ class JwtAuthenticationIntegrationTest {
     }
 
     @Test
+    void taskStatisticsRequireAuthenticationAndAreScopedToTheJwtPrincipal() throws Exception {
+        mockMvc.perform(get("/api/tasks/statistics"))
+                .andExpect(status().isUnauthorized());
+
+        String aliceToken = login("alice");
+        String bobToken = login("bob");
+        createTask(aliceToken, "Alice pending", "", "TODO", "HIGH");
+        createTask(aliceToken, "Alice in progress", "", "IN_PROGRESS", "LOW");
+        createTask(aliceToken, "Alice completed", "", "COMPLETED", "HIGH");
+        createTask(bobToken, "Bob task", "", "TODO", "HIGH");
+
+        mockMvc.perform(withBearer(get("/api/tasks/statistics"), aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalTasks").value(3))
+                .andExpect(jsonPath("$.completedTasks").value(1))
+                .andExpect(jsonPath("$.pendingTasks").value(1))
+                .andExpect(jsonPath("$.inProgressTasks").value(1))
+                .andExpect(jsonPath("$.overdueTasks").value(0))
+                .andExpect(jsonPath("$.highPriorityTasks").value(2))
+                .andExpect(jsonPath("$.completionRate").value(33.33));
+
+        mockMvc.perform(withBearer(get("/api/tasks/statistics"), bobToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalTasks").value(1))
+                .andExpect(jsonPath("$.completedTasks").value(0))
+                .andExpect(jsonPath("$.pendingTasks").value(1))
+                .andExpect(jsonPath("$.inProgressTasks").value(0))
+                .andExpect(jsonPath("$.overdueTasks").value(0))
+                .andExpect(jsonPath("$.highPriorityTasks").value(1))
+                .andExpect(jsonPath("$.completionRate").value(0.00));
+    }
+
+    @Test
     void corsPreflightAllowsReactOriginAndBearerHeaders() throws Exception {
         mockMvc.perform(options("/api/tasks")
                         .header(HttpHeaders.ORIGIN, "http://localhost:5173")
