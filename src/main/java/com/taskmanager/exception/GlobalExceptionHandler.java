@@ -51,6 +51,14 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return response(HttpStatus.UNAUTHORIZED, "Invalid username or password.", List.of());
     }
 
+    @ExceptionHandler(InvalidTaskQueryException.class)
+    public ResponseEntity<Object> handleInvalidTaskQuery(InvalidTaskQueryException exception) {
+        return response(
+                HttpStatus.BAD_REQUEST,
+                "Invalid task query parameters.",
+                List.of(fieldError(exception.getField(), exception.getMessage())));
+    }
+
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<Object> handleUnclassifiedDataIntegrityViolation(
             DataIntegrityViolationException exception) {

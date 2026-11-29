@@ -17,6 +17,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.taskmanager.entity.Task;
 import com.taskmanager.entity.User;
+import com.taskmanager.dto.TaskQuery;
 import com.taskmanager.enums.TaskPriority;
 import com.taskmanager.enums.TaskStatus;
 import com.taskmanager.TestJwtSecret;
@@ -28,6 +29,8 @@ import com.taskmanager.service.TaskService;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -55,20 +58,81 @@ class TaskControllerTest {
     @Test
     void getTasksReturnsTasksWithoutUserData() throws Exception {
         Task task = task(10L);
-        when(taskService.getTasks(1L)).thenReturn(List.of(task));
+        when(taskService.searchTasks(eq(1L), any(TaskQuery.class))).thenReturn(taskPage(List.of(task)));
 
         MvcResult result = mockMvc.perform(get("/api/tasks"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].id").value(10))
-                .andExpect(jsonPath("$[0].title").value("Original task"))
-                .andExpect(jsonPath("$[0].status").value("TODO"))
-                .andExpect(jsonPath("$[0].priority").value("MEDIUM"))
-                .andExpect(jsonPath("$[0].user").doesNotExist())
-                .andExpect(jsonPath("$[0].password").doesNotExist())
+                .andExpect(jsonPath("$.content[0].id").value(10))
+                .andExpect(jsonPath("$.content[0].title").value("Original task"))
+                .andExpect(jsonPath("$.content[0].status").value("TODO"))
+                .andExpect(jsonPath("$.content[0].priority").value("MEDIUM"))
+                .andExpect(jsonPath("$.content[0].user").doesNotExist())
+                .andExpect(jsonPath("$.content[0].password").doesNotExist())
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(20))
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.totalPages").value(1))
+                .andExpect(jsonPath("$.first").value(true))
+                .andExpect(jsonPath("$.last").value(true))
                 .andReturn();
 
         assertResponseDoesNotExposeUser(result);
-        verify(taskService).getTasks(1L);
+        verify(taskService).searchTasks(eq(1L), any(TaskQuery.class));
+    }
+
+    @Test
+    void getTasksParsesParametersAndTreatsWhitespaceSearchAsAbsent() throws Exception {
+        when(taskService.searchTasks(eq(1L), any(TaskQuery.class)))
+                .thenReturn(new PageImpl<>(
+                        List.of(), TaskQuery.from(null, null, null, null, null, "1", "5").pageable(), 0));
+
+        mockMvc.perform(get("/api/tasks")
+                        .param("search", "   ")
+                        .param("status", "in_progress")
+                        .param("priority", "high")
+                        .param("sortBy", "dueDate")
+                        .param("direction", "asc")
+                        .param("page", "1")
+                        .param("size", "5"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").isEmpty())
+                .andExpect(jsonPath("$.page").value(1))
+                .andExpect(jsonPath("$.size").value(5));
+
+        ArgumentCaptor<TaskQuery> queryCaptor = ArgumentCaptor.forClass(TaskQuery.class);
+        verify(taskService).searchTasks(eq(1L), queryCaptor.capture());
+        TaskQuery query = queryCaptor.getValue();
+        assertThat(query.search()).isNull();
+        assertThat(query.status()).isEqualTo(TaskStatus.IN_PROGRESS);
+        assertThat(query.priority()).isEqualTo(TaskPriority.HIGH);
+        assertThat(query.pageable().getPageNumber()).isEqualTo(1);
+        assertThat(query.pageable().getPageSize()).isEqualTo(5);
+        assertThat(query.pageable().getSort().getOrderFor("dueDate").getNullHandling())
+                .isEqualTo(org.springframework.data.domain.Sort.NullHandling.NULLS_LAST);
+    }
+
+    @Test
+    void invalidTaskQueryParametersReturnProblemDetailBadRequest() throws Exception {
+        for (String[] invalidQuery : new String[][] {
+            {"search=" + "x".repeat(101), "search"},
+            {"status=NOT_A_STATUS", "status"},
+            {"priority=URGENT", "priority"},
+            {"sortBy=password", "sortBy"},
+            {"direction=sideways", "direction"},
+            {"page=-1", "page"},
+            {"page=not-an-integer", "page"},
+            {"page=21474837&size=100", "page"},
+            {"size=0", "size"},
+            {"size=101", "size"}
+        }) {
+            mockMvc.perform(get("/api/tasks?" + invalidQuery[0]))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.status").value(400))
+                    .andExpect(jsonPath("$.detail").value("Invalid task query parameters."))
+                    .andExpect(jsonPath("$.fieldErrors[0].field").value(invalidQuery[1]));
+        }
+
+        verifyNoInteractions(taskService);
     }
 
     @Test
@@ -280,7 +344,7 @@ class TaskControllerTest {
 
     @Test
     void missingUserReturnsNotFound() throws Exception {
-        when(taskService.getTasks(1L)).thenThrow(new UserNotFoundException(1L));
+        when(taskService.searchTasks(eq(1L), any(TaskQuery.class))).thenThrow(new UserNotFoundException(1L));
 
         mockMvc.perform(get("/api/tasks"))
                 .andExpect(status().isNotFound())
@@ -332,7 +396,8 @@ class TaskControllerTest {
 
     @Test
     void unexpectedServiceFailureReturnsSanitizedInternalServerError() throws Exception {
-        when(taskService.getTasks(1L)).thenThrow(new IllegalStateException("internal-secret-value"));
+        when(taskService.searchTasks(eq(1L), any(TaskQuery.class)))
+                .thenThrow(new IllegalStateException("internal-secret-value"));
 
         MvcResult result = mockMvc.perform(get("/api/tasks"))
                 .andExpect(status().isInternalServerError())
@@ -348,7 +413,8 @@ class TaskControllerTest {
 
     @Test
     void illegalArgumentMessageIsNotExposedToClient() throws Exception {
-        when(taskService.getTasks(1L)).thenThrow(new IllegalArgumentException("internal-validation-detail"));
+        when(taskService.searchTasks(eq(1L), any(TaskQuery.class)))
+                .thenThrow(new IllegalArgumentException("internal-validation-detail"));
 
         MvcResult result = mockMvc.perform(get("/api/tasks"))
                 .andExpect(status().isBadRequest())
@@ -378,6 +444,11 @@ class TaskControllerTest {
                 user());
         task.setId(id);
         return task;
+    }
+
+    private PageImpl<Task> taskPage(List<Task> tasks) {
+        Pageable pageable = TaskQuery.from(null, null, null, null, null, null, null).pageable();
+        return new PageImpl<>(tasks, pageable, tasks.size());
     }
 
     private User user() {

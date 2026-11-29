@@ -1,5 +1,6 @@
 package com.taskmanager.service;
 
+import com.taskmanager.dto.TaskQuery;
 import com.taskmanager.entity.Task;
 import com.taskmanager.entity.User;
 import com.taskmanager.enums.TaskPriority;
@@ -10,6 +11,7 @@ import com.taskmanager.repository.TaskRepository;
 import com.taskmanager.repository.UserRepository;
 import java.time.LocalDateTime;
 import java.util.List;
+import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -40,6 +42,13 @@ public class TaskService {
     public List<Task> getTasks(Long userId) {
         requireUser(userId);
         return taskRepository.findAllByUser_Id(userId);
+    }
+
+    public Page<Task> searchTasks(Long userId, TaskQuery taskQuery) {
+        requireUser(userId);
+        return taskRepository.findAll(
+                com.taskmanager.repository.TaskSpecification.forUser(userId, taskQuery),
+                taskQuery.pageable());
     }
 
     public Task getTask(Long userId, Long taskId) {
