@@ -18,11 +18,15 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Service;
 
 @Service
 public class TaskService {
+
+    private static final Logger logger = LoggerFactory.getLogger(TaskService.class);
 
     private final TaskRepository taskRepository;
     private final UserRepository userRepository;
@@ -45,19 +49,25 @@ public class TaskService {
         if (task.getPriority() == null) {
             task.setPriority(TaskPriority.MEDIUM);
         }
-        return taskRepository.save(task);
+        Task createdTask = taskRepository.save(task);
+        logger.info("Task created (userId={}, taskId={})", userId, createdTask.getId());
+        return createdTask;
     }
 
     public List<Task> getTasks(Long userId) {
         requireUser(userId);
-        return taskRepository.findAllByUser_Id(userId);
+        List<Task> tasks = taskRepository.findAllByUser_Id(userId);
+        logger.debug("Retrieved tasks (userId={}, count={})", userId, tasks.size());
+        return tasks;
     }
 
     public Page<Task> searchTasks(Long userId, TaskQuery taskQuery) {
         requireUser(userId);
-        return taskRepository.findAll(
+        Page<Task> tasks = taskRepository.findAll(
                 com.taskmanager.repository.TaskSpecification.forUser(userId, taskQuery),
                 taskQuery.pageable());
+        logger.debug("Searched tasks (userId={}, count={})", userId, tasks.getNumberOfElements());
+        return tasks;
     }
 
     public TaskStatisticsResponse getStatistics(Long userId) {
@@ -77,7 +87,7 @@ public class TaskService {
                         .multiply(BigDecimal.valueOf(100))
                         .divide(BigDecimal.valueOf(totalTasks), 2, RoundingMode.HALF_UP);
 
-        return new TaskStatisticsResponse(
+        TaskStatisticsResponse response = new TaskStatisticsResponse(
                 totalTasks,
                 completedTasks,
                 statistics.getPendingTasks(),
@@ -85,11 +95,15 @@ public class TaskService {
                 statistics.getOverdueTasks(),
                 statistics.getHighPriorityTasks(),
                 completionRate);
+        logger.debug("Retrieved task statistics (userId={}, totalTasks={})", userId, totalTasks);
+        return response;
     }
 
     public Task getTask(Long userId, Long taskId) {
         requireUser(userId);
-        return requireOwnedTask(userId, taskId);
+        Task task = requireOwnedTask(userId, taskId);
+        logger.debug("Retrieved task (userId={}, taskId={})", userId, taskId);
+        return task;
     }
 
     public Task updateTask(Long userId, Long taskId, Task replacement) {
@@ -106,12 +120,15 @@ public class TaskService {
         task.setStatus(replacement.getStatus());
         task.setPriority(replacement.getPriority());
         task.setDueDate(replacement.getDueDate());
-        return taskRepository.save(task);
+        Task updatedTask = taskRepository.save(task);
+        logger.info("Task updated (userId={}, taskId={})", userId, taskId);
+        return updatedTask;
     }
 
     public void deleteTask(Long userId, Long taskId) {
         requireUser(userId);
         taskRepository.delete(requireOwnedTask(userId, taskId));
+        logger.info("Task deleted (userId={}, taskId={})", userId, taskId);
     }
 
     private User requireUser(Long userId) {
