@@ -1,5 +1,6 @@
 package com.taskmanager.exception;
 
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -62,9 +63,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<Object> handleUnclassifiedDataIntegrityViolation(
             DataIntegrityViolationException exception) {
-        logger.error(
-                "Unclassified database integrity failure while processing an HTTP request (exceptionType={})",
-                exception.getClass().getName());
+        logUnexpectedFailure(exception);
         return response(
                 HttpStatus.INTERNAL_SERVER_ERROR,
                 "An unexpected error occurred.",
@@ -93,7 +92,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         if (exception instanceof ErrorResponse errorResponse) {
             HttpStatusCode status = errorResponse.getStatusCode();
             if (status.is5xxServerError()) {
-                logger.error("Unexpected failure while processing an HTTP request", exception);
+                logUnexpectedFailure(exception);
             }
             String detail = status.is5xxServerError()
                     ? "An unexpected error occurred."
@@ -101,7 +100,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             return response(status, detail, List.of());
         }
 
-        logger.error("Unexpected failure while processing an HTTP request", exception);
+        logUnexpectedFailure(exception);
         return response(
                 HttpStatus.INTERNAL_SERVER_ERROR,
                 "An unexpected error occurred.",
@@ -141,7 +140,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             HttpStatusCode status,
             WebRequest request) {
         if (status.is5xxServerError()) {
-            logger.error("Unexpected failure while processing an HTTP request", exception);
+            logUnexpectedFailure(exception);
         }
         String detail = status.is5xxServerError()
                 ? "An unexpected error occurred."
@@ -168,6 +167,18 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
         problem.setProperty("fieldErrors", fieldErrors);
         return problem;
+    }
+
+    private void logUnexpectedFailure(Exception exception) {
+        String location = Arrays.stream(exception.getStackTrace())
+                .filter(frame -> frame.getClassName().startsWith("com.taskmanager."))
+                .findFirst()
+                .map(frame -> frame.getClassName() + "." + frame.getMethodName() + ":" + frame.getLineNumber())
+                .orElse("unavailable");
+        logger.error(
+                "Unexpected failure while processing an HTTP request (exceptionType={}, location={})",
+                exception.getClass().getName(),
+                location);
     }
 
     private static Map<String, String> fieldError(String field, String message) {

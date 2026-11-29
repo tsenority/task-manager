@@ -7,6 +7,9 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.core.read.ListAppender;
 import com.taskmanager.dto.LoginRequest;
 import com.taskmanager.dto.LoginResponse;
 import com.taskmanager.dto.RegisterRequest;
@@ -24,6 +27,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -69,6 +73,62 @@ class AuthServiceTest {
         assertThat(response.toString())
                 .doesNotContain("correct horse")
                 .doesNotContain(saved.getPassword());
+    }
+
+    @Test
+    void successfulAndRejectedAuthenticationLogsExcludeSensitiveIdentityAndCredentials() {
+        Logger logger = (Logger) LoggerFactory.getLogger(AuthService.class);
+        ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            RegisterRequest registration = new RegisterRequest("Alice", "alice@example.com", "registration-secret");
+            when(userRepository.saveAndFlush(any(User.class))).thenAnswer(invocation -> {
+                User registered = invocation.getArgument(0);
+                registered.setId(7L);
+                return registered;
+            });
+            authService.register(registration);
+
+            User user = new User("Alice", "alice@example.com", passwordEncoder.encode("login-secret"));
+            user.setId(42L);
+            when(userRepository.findByUsername("Alice")).thenReturn(Optional.of(user));
+            when(jwtTokenService.issueToken(user)).thenReturn("signed-secret-token");
+            when(jwtTokenService.expiresInSeconds()).thenReturn(900L);
+
+            authService.login(new LoginRequest("Alice", "login-secret"));
+            assertThatThrownBy(() -> authService.login(new LoginRequest("Alice", "wrong-secret")))
+                    .isInstanceOf(InvalidCredentialsException.class);
+
+            var messages = appender.list.stream()
+                    .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                    .toList();
+            assertThat(messages)
+                    .contains("Registration succeeded (userId=7)", "Authentication succeeded (userId=42)")
+                    .contains("Authentication failed");
+            assertThat(messages.stream()
+                            .filter(message -> message.startsWith("Authentication succeeded"))
+                            .count())
+                    .isEqualTo(1);
+            assertThat(appender.list)
+                    .filteredOn(event -> event.getFormattedMessage().startsWith("Registration succeeded")
+                            || event.getFormattedMessage().startsWith("Authentication succeeded"))
+                    .allSatisfy(event -> assertThat(event.getLevel()).isEqualTo(Level.INFO));
+            assertThat(appender.list)
+                    .filteredOn(event -> event.getFormattedMessage().equals("Authentication failed"))
+                    .allSatisfy(event -> assertThat(event.getLevel()).isEqualTo(Level.WARN));
+            assertThat(String.join("\n", messages))
+                    .doesNotContain(
+                            "Alice",
+                            "alice@example.com",
+                            "registration-secret",
+                            "login-secret",
+                            "wrong-secret",
+                            "signed-secret-token");
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     @Test

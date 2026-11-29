@@ -7,6 +7,9 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.core.read.ListAppender;
 import com.taskmanager.dto.TaskStatisticsResponse;
 import com.taskmanager.entity.Task;
 import com.taskmanager.entity.User;
@@ -28,6 +31,7 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.slf4j.LoggerFactory;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -249,6 +253,85 @@ class TaskServiceTest {
 
         // Assert
         verify(taskRepository).delete(task);
+    }
+
+    @Test
+    void taskOperationLogsUseSafeMetadataAndExcludeTaskContent() {
+        Logger logger = (Logger) LoggerFactory.getLogger(TaskService.class);
+        Level previousLevel = logger.getLevel();
+        ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.setLevel(Level.DEBUG);
+        logger.addAppender(appender);
+        try {
+            Task existing = taskOwnedBy(owner);
+            when(userRepository.findById(owner.getId())).thenReturn(Optional.of(owner));
+            when(taskRepository.save(any(Task.class))).thenAnswer(invocation -> {
+                Task saved = invocation.getArgument(0);
+                if (saved.getId() == null) {
+                    saved.setId(20L);
+                }
+                return saved;
+            });
+            when(taskRepository.findAllByUser_Id(owner.getId())).thenReturn(List.of(existing));
+            when(taskRepository.findByIdAndUser_Id(existing.getId(), owner.getId()))
+                    .thenReturn(Optional.of(existing));
+
+            taskService.createTask(
+                    owner.getId(),
+                    new Task(
+                            "private-title",
+                            "private-description",
+                            TaskStatus.TODO,
+                            TaskPriority.MEDIUM,
+                            null,
+                            null,
+                            null));
+            taskService.getTasks(owner.getId());
+            taskService.getTask(owner.getId(), existing.getId());
+            taskService.updateTask(
+                    owner.getId(),
+                    existing.getId(),
+                    new Task(
+                            "updated-private-title",
+                            "updated-private-description",
+                            TaskStatus.COMPLETED,
+                            TaskPriority.LOW,
+                            null,
+                            null,
+                            null));
+            taskService.deleteTask(owner.getId(), existing.getId());
+
+            var messages = appender.list.stream()
+                    .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                    .toList();
+            assertThat(messages)
+                    .anyMatch(message -> message.startsWith("Task created"))
+                    .anyMatch(message -> message.startsWith("Retrieved tasks"))
+                    .anyMatch(message -> message.startsWith("Retrieved task"))
+                    .anyMatch(message -> message.startsWith("Task updated"))
+                    .anyMatch(message -> message.startsWith("Task deleted"));
+            assertThat(appender.list)
+                    .filteredOn(event -> event.getFormattedMessage().startsWith("Task created")
+                            || event.getFormattedMessage().startsWith("Task updated")
+                            || event.getFormattedMessage().startsWith("Task deleted"))
+                    .allSatisfy(event -> assertThat(event.getLevel()).isEqualTo(Level.INFO));
+            assertThat(appender.list)
+                    .filteredOn(event -> event.getFormattedMessage().startsWith("Retrieved"))
+                    .allSatisfy(event -> assertThat(event.getLevel()).isEqualTo(Level.DEBUG));
+            assertThat(String.join("\n", messages))
+                    .doesNotContain(
+                            "owner",
+                            "owner@example.com",
+                            "private-title",
+                            "private-description",
+                            "updated-private-title",
+                            "updated-private-description");
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(previousLevel);
+            appender.stop();
+        }
     }
 
     @Test
