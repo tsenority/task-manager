@@ -1,0 +1,31 @@
+.welcome-content {
+  width: min(100%, 680px);
+  margin: auto 0;
+}
+
+.welcome-content .eyebrow {
+  margin: 0 0 20px;
+  color: #3157d5;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.welcome-content h1 {
+  max-width: 620px;
+  margin: 0;
+  color: #17243b;
+  font-size: clamp(44px, 8vw, 76px);
+  font-weight: 650;
+  letter-spacing: -0.055em;
+  line-height: 1.05;
+}
+
+.welcome-description {
+  max-width: 480px;
+  margin: 24px 0 0;
+  color: #647087;
+  font-size: clamp(17px, 2vw, 20px);
+  line-height: 1.7;
+}

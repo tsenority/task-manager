@@ -1,0 +1,37 @@
+.navigation-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.navigation-link {
+  display: block;
+  border-radius: 8px;
+  padding: 9px 13px;
+  color: #55627a;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.navigation-link:hover {
+  background: #edf1fa;
+  color: #17243b;
+}
+
+.navigation-link.active {
+  background: #3157d5;
+  color: #fff;
+}
+
+.navigation-link:focus-visible,
+.brand-link:focus-visible,
+.home-link:focus-visible {
+  outline: 3px solid #17243b;
+  outline-offset: 3px;
+}
