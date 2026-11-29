@@ -4,6 +4,7 @@ import com.taskmanager.dto.TaskPageResponse;
 import com.taskmanager.dto.TaskQuery;
 import com.taskmanager.dto.TaskRequest;
 import com.taskmanager.dto.TaskResponse;
+import com.taskmanager.dto.TaskStatisticsResponse;
 import com.taskmanager.entity.Task;
 import com.taskmanager.service.TaskService;
 import jakarta.validation.Valid;
@@ -45,6 +46,11 @@ public class TaskController {
             @RequestParam(required = false) String size) {
         TaskQuery query = TaskQuery.from(search, status, priority, sortBy, direction, page, size);
         return TaskPageResponse.from(taskService.searchTasks(userId(authentication), query));
+    }
+
+    @GetMapping("/statistics")
+    public TaskStatisticsResponse getStatistics(Authentication authentication) {
+        return taskService.getStatistics(userId(authentication));
     }
 
     @PostMapping

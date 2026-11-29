@@ -18,6 +18,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.taskmanager.entity.Task;
 import com.taskmanager.entity.User;
 import com.taskmanager.dto.TaskQuery;
+import com.taskmanager.dto.TaskStatisticsResponse;
 import com.taskmanager.enums.TaskPriority;
 import com.taskmanager.enums.TaskStatus;
 import com.taskmanager.TestJwtSecret;
@@ -54,6 +55,24 @@ class TaskControllerTest {
 
     @MockitoBean
     private TaskService taskService;
+
+    @Test
+    void getStatisticsUsesLiteralRouteAndAuthenticatedPrincipal() throws Exception {
+        when(taskService.getStatistics(1L))
+                .thenReturn(new TaskStatisticsResponse(12, 3, 4, 5, 2, 6, new java.math.BigDecimal("25.00")));
+
+        mockMvc.perform(get("/api/tasks/statistics"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalTasks").value(12))
+                .andExpect(jsonPath("$.completedTasks").value(3))
+                .andExpect(jsonPath("$.pendingTasks").value(4))
+                .andExpect(jsonPath("$.inProgressTasks").value(5))
+                .andExpect(jsonPath("$.overdueTasks").value(2))
+                .andExpect(jsonPath("$.highPriorityTasks").value(6))
+                .andExpect(jsonPath("$.completionRate").value(25.00));
+
+        verify(taskService).getStatistics(1L);
+    }
 
     @Test
     void getTasksReturnsTasksWithoutUserData() throws Exception {
