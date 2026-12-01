@@ -29,6 +29,10 @@ The existing database settings remain available as `DB_URL`, `DB_USERNAME`, and 
 - Send the access token in `Authorization: Bearer <accessToken>`. Missing, malformed, tampered, expired, wrong-issuer, wrong-audience, or invalid-subject tokens return `401 Unauthorized`. Security errors use ProblemDetail with an empty `fieldErrors` array and include the appropriate `WWW-Authenticate` header.
 - The previous `/api/users/{userId}/tasks` routes have been removed. Task ownership is always derived from the validated token subject; no client-supplied user ID is accepted. A task owned by another user is reported as `404 Not Found`.
 
+## React frontend sessions
+
+The React frontend sends registration and login requests through its Fetch API client using `VITE_API_BASE_URL`. After login, it keeps the access token and user state in memory only; reloading the page ends the client session and requires logging in again. The session expires using the login response's `expiresIn` value, and protected API requests made through the authenticated client attach the bearer token only to the configured backend API. Registration creates the account but does not sign the user in.
+
 Passwords must be at least 8 Unicode characters and no more than 72 UTF-8 bytes during registration. They are never trimmed or normalized; BCrypt hashes are stored and never returned. Usernames are trimmed but not case-normalized. Emails are trimmed and lowercased with `Locale.ROOT`.
 
 CORS allows the React development origin `http://localhost:5173` to make task API requests with `Authorization` and `Content-Type` headers. Preflight OPTIONS requests are supported. Cookie credentials are not used.

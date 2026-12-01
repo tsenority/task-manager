@@ -1,10 +1,15 @@
 import { useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import AuthField from '../components/auth/AuthField.jsx'
 import AuthForm from '../components/auth/AuthForm.jsx'
-import { validateRegistration } from '../components/auth/authValidation.js'
+import { useAuth } from '../context/AuthContext.jsx'
+import { getAuthErrorMessage } from '../services/authErrors.js'
+import { mapBackendFieldErrors, validateRegistration } from '../components/auth/authValidation.js'
 import '../components/auth/AuthForm.css'
 
 function RegisterPage() {
+  const { register } = useAuth()
+  const navigate = useNavigate()
   const [values, setValues] = useState({
     username: '',
     email: '',
@@ -14,19 +19,26 @@ function RegisterPage() {
   const [errors, setErrors] = useState({})
   const [submitted, setSubmitted] = useState(false)
   const [statusMessage, setStatusMessage] = useState('')
+  const [statusType, setStatusType] = useState('status')
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const submissionInFlight = useRef(false)
   const inputRefs = useRef({})
 
   function handleChange(field, value) {
     const nextValues = { ...values, [field]: value }
     setValues(nextValues)
     setStatusMessage('')
+    setStatusType('status')
     if (submitted) {
       setErrors(validateRegistration(nextValues))
     }
   }
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault()
+    if (submissionInFlight.current) {
+      return
+    }
     setSubmitted(true)
 
     const nextErrors = validateRegistration(values)
@@ -39,9 +51,35 @@ function RegisterPage() {
       return
     }
 
-    setStatusMessage(
-      'Form validation passed. Authentication integration is not yet enabled.',
-    )
+    submissionInFlight.current = true
+    setIsSubmitting(true)
+    let registered = false
+    try {
+      await register(values)
+      setValues({
+        username: '',
+        email: '',
+        password: '',
+        confirmPassword: '',
+      })
+      registered = true
+    } catch (error) {
+      setErrors(mapBackendFieldErrors(
+        error?.fieldErrors,
+        ['username', 'email', 'password'],
+      ))
+      setStatusMessage(getAuthErrorMessage(error, 'register'))
+      setStatusType('error')
+    } finally {
+      submissionInFlight.current = false
+      setIsSubmitting(false)
+      if (registered) {
+        navigate('/login', {
+          replace: true,
+          state: { registrationComplete: true },
+        })
+      }
+    }
   }
 
   return (
@@ -49,13 +87,16 @@ function RegisterPage() {
       description="Create an account to get started."
       linkText={{ text: 'Already have an account?', label: 'Log in' }}
       linkTo="/login"
+      isSubmitting={isSubmitting}
       onSubmit={handleSubmit}
       statusMessage={statusMessage}
+      statusType={statusType}
       submitLabel="Create account"
       title="Register"
     >
       <AuthField
         autoComplete="username"
+        disabled={isSubmitting}
         error={errors.username}
         id="username"
         inputRef={(element) => { inputRefs.current.username = element }}
@@ -65,6 +106,7 @@ function RegisterPage() {
       />
       <AuthField
         autoComplete="email"
+        disabled={isSubmitting}
         error={errors.email}
         id="email"
         inputRef={(element) => { inputRefs.current.email = element }}
@@ -75,6 +117,7 @@ function RegisterPage() {
       />
       <AuthField
         autoComplete="new-password"
+        disabled={isSubmitting}
         error={errors.password}
         id="password"
         inputRef={(element) => { inputRefs.current.password = element }}
@@ -85,6 +128,7 @@ function RegisterPage() {
       />
       <AuthField
         autoComplete="new-password"
+        disabled={isSubmitting}
         error={errors.confirmPassword}
         id="confirmPassword"
         inputRef={(element) => { inputRefs.current.confirmPassword = element }}

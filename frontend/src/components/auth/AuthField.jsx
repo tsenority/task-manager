@@ -1,5 +1,6 @@
 function AuthField({
   autoComplete,
+  disabled = false,
   error,
   id,
   inputRef,
@@ -19,6 +20,7 @@ function AuthField({
         ref={inputRef}
         autoComplete={autoComplete}
         className="auth-input"
+        disabled={disabled}
         id={id}
         name={id}
         onChange={onChange}

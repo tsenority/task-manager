@@ -5,8 +5,10 @@ function AuthForm({
   description,
   linkText,
   linkTo,
+  isSubmitting = false,
   onSubmit,
   statusMessage,
+  statusType = 'status',
   submitLabel,
   title,
 }) {
@@ -17,11 +19,15 @@ function AuthForm({
         <h1 id="auth-title">{title}</h1>
         <p className="auth-description">{description}</p>
         <div className="auth-fields">{children}</div>
-        <button className="auth-submit" type="submit">
-          {submitLabel}
+        <button className="auth-submit" disabled={isSubmitting} type="submit">
+          {isSubmitting ? 'Please wait…' : submitLabel}
         </button>
         {statusMessage && (
-          <p className="auth-status" role="status" aria-live="polite">
+          <p
+            className={`auth-status${statusType === 'error' ? ' auth-status-error' : ''}`}
+            role={statusType === 'error' ? 'alert' : 'status'}
+            aria-live={statusType === 'error' ? 'assertive' : 'polite'}
+          >
             {statusMessage}
           </p>
         )}
