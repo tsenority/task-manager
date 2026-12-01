@@ -70,3 +70,21 @@ export function validateRegistration(values) {
     Object.entries(errors).filter(([, error]) => error),
   )
 }
+
+export function mapBackendFieldErrors(fieldErrors, allowedFields) {
+  const allowed = new Set(allowedFields)
+  const errors = {}
+
+  for (const error of fieldErrors ?? []) {
+    if (
+      allowed.has(error.field)
+      && typeof error.message === 'string'
+      && error.message.length > 0
+      && !errors[error.field]
+    ) {
+      errors[error.field] = error.message
+    }
+  }
+
+  return errors
+}

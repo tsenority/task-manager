@@ -19,6 +19,13 @@
   transition: background-color 140ms ease, color 140ms ease;
 }
 
+.navigation-button {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+}
+
 .navigation-link:hover {
   background: #edf1fa;
   color: #17243b;

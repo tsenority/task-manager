@@ -100,6 +100,11 @@
   background: #2446bc;
 }
 
+.auth-submit:disabled {
+  background: #7d8fc9;
+  cursor: wait;
+}
+
 .auth-submit:focus-visible,
 .auth-switch a:focus-visible {
   outline: 3px solid #17243b;
@@ -111,6 +116,10 @@
   color: #3157d5;
   font-size: 14px;
   line-height: 1.5;
+}
+
+.auth-status-error {
+  color: #b42318;
 }
 
 .auth-switch {
