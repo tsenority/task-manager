@@ -30,6 +30,13 @@ export function getTasks(requestProtected, query, { signal } = {}) {
   })
 }
 
+export function getTaskStatistics(requestProtected, { signal } = {}) {
+  return requestProtected('/api/tasks/statistics', {
+    method: 'GET',
+    signal,
+  })
+}
+
 export function createTask(requestProtected, task, { signal } = {}) {
   return requestProtected('/api/tasks', {
     method: 'POST',
