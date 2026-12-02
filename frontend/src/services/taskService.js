@@ -8,8 +8,23 @@ function taskRequestBody(task) {
   }
 }
 
-export function getTasks(requestProtected, { signal } = {}) {
-  return requestProtected('/api/tasks?page=0&size=20', {
+export function getTasks(requestProtected, query, { signal } = {}) {
+  const searchParams = new URLSearchParams()
+  const optionalFilters = ['search', 'status', 'priority']
+
+  optionalFilters.forEach((key) => {
+    const value = query[key]?.trim()
+    if (value) {
+      searchParams.set(key, value)
+    }
+  })
+
+  searchParams.set('sortBy', query.sortBy)
+  searchParams.set('direction', query.direction)
+  searchParams.set('page', String(query.page))
+  searchParams.set('size', String(query.size))
+
+  return requestProtected(`/api/tasks?${searchParams.toString()}`, {
     method: 'GET',
     signal,
   })

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../api/apiClient.js'
 import TaskForm from '../components/tasks/TaskForm.jsx'
+import TaskControls from '../components/tasks/TaskControls.jsx'
 import TaskList from '../components/tasks/TaskList.jsx'
+import TaskPagination from '../components/tasks/TaskPagination.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import { getTaskErrorMessage } from '../services/taskErrors.js'
 import {
@@ -12,8 +14,41 @@ import {
 } from '../services/taskService.js'
 import '../components/tasks/TasksPage.css'
 
+const DEFAULT_QUERY = {
+  search: '',
+  status: '',
+  priority: '',
+  sortBy: 'createdAt',
+  direction: 'desc',
+  page: 0,
+  size: 20,
+}
+
+function sameQuery(left, right) {
+  return Object.keys(DEFAULT_QUERY).every((key) => left[key] === right[key])
+}
+
+function isValidTaskPage(response, query) {
+  return response
+    && Array.isArray(response.content)
+    && response.content.length <= query.size
+    && Number.isFinite(response.page)
+    && response.page === query.page
+    && Number.isFinite(response.size)
+    && response.size === query.size
+    && Number.isFinite(response.totalElements)
+    && response.totalElements >= response.content.length
+    && Number.isFinite(response.totalPages)
+    && response.totalPages >= 0
+    && response.numberOfElements === response.content.length
+    && typeof response.first === 'boolean'
+    && typeof response.last === 'boolean'
+}
+
 function TasksPage() {
   const { requestProtected, user } = useAuth()
+  const [query, setQuery] = useState(DEFAULT_QUERY)
+  const [searchInput, setSearchInput] = useState('')
   const [taskPage, setTaskPage] = useState(null)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -23,14 +58,21 @@ function TasksPage() {
   const [mutationRefreshPending, setMutationRefreshPending] = useState(false)
   const [deleteError, setDeleteError] = useState('')
   const currentUserRef = useRef(user)
+  const queryRef = useRef(DEFAULT_QUERY)
   const isMountedRef = useRef(false)
   const loadRequestIdRef = useRef(0)
   const loadControllerRef = useRef(null)
+  const searchTimerRef = useRef(null)
   const mutationOwnersRef = useRef(new Set())
   currentUserRef.current = user
 
-  const refreshTasks = useCallback(async (owner) => {
-    if (!isMountedRef.current || !owner || currentUserRef.current !== owner) {
+  const refreshTasks = useCallback(async (owner, requestedQuery) => {
+    if (
+      !isMountedRef.current
+      || !owner
+      || currentUserRef.current !== owner
+      || !sameQuery(queryRef.current, requestedQuery)
+    ) {
       return false
     }
 
@@ -41,34 +83,37 @@ function TasksPage() {
     setIsLoading(true)
     setLoadError('')
 
+    const isCurrentRequest = () => (
+      isMountedRef.current
+      && !controller.signal.aborted
+      && requestId === loadRequestIdRef.current
+      && currentUserRef.current === owner
+      && sameQuery(queryRef.current, requestedQuery)
+    )
+
     try {
-      const response = await getTasks(requestProtected, { signal: controller.signal })
-      if (
-        !isMountedRef.current
-        || controller.signal.aborted
-        || requestId !== loadRequestIdRef.current
-        || currentUserRef.current !== owner
-      ) {
+      const response = await getTasks(requestProtected, requestedQuery, {
+        signal: controller.signal,
+      })
+      if (!isCurrentRequest()) {
         return false
       }
-      if (
-        !response
-        || !Array.isArray(response.content)
-        || !Number.isFinite(response.totalElements)
-        || response.totalElements < response.content.length
-      ) {
+      if (!isValidTaskPage(response, requestedQuery)) {
         throw new ApiError('The server returned an invalid task page.', { kind: 'response' })
       }
 
-      setTaskPage({ owner, response })
+      const lastValidPage = Math.max(response.totalPages - 1, 0)
+      if (requestedQuery.page > lastValidPage) {
+        const correctedQuery = { ...requestedQuery, page: lastValidPage }
+        queryRef.current = correctedQuery
+        setQuery(correctedQuery)
+        return await refreshTasks(owner, correctedQuery)
+      }
+
+      setTaskPage({ owner, query: requestedQuery, response })
       return true
     } catch (error) {
-      if (
-        !isMountedRef.current
-        || controller.signal.aborted
-        || requestId !== loadRequestIdRef.current
-        || currentUserRef.current !== owner
-      ) {
+      if (!isCurrentRequest()) {
         return false
       }
       if (error?.status === 401 || error?.kind === 'protected-unauthorized') {
@@ -81,6 +126,7 @@ function TasksPage() {
         isMountedRef.current
         && requestId === loadRequestIdRef.current
         && currentUserRef.current === owner
+        && sameQuery(queryRef.current, requestedQuery)
       ) {
         loadControllerRef.current = null
         setIsLoading(false)
@@ -96,6 +142,15 @@ function TasksPage() {
   }, [])
 
   useEffect(() => {
+    if (searchTimerRef.current !== null) {
+      clearTimeout(searchTimerRef.current)
+      searchTimerRef.current = null
+    }
+
+    const initialQuery = { ...DEFAULT_QUERY }
+    queryRef.current = initialQuery
+    setQuery(initialQuery)
+    setSearchInput('')
     setTaskPage(null)
     setFormState(null)
     setLoadError('')
@@ -109,17 +164,84 @@ function TasksPage() {
       return undefined
     }
 
-    void refreshTasks(user)
+    void refreshTasks(user, initialQuery)
     return () => {
+      if (searchTimerRef.current !== null) {
+        clearTimeout(searchTimerRef.current)
+        searchTimerRef.current = null
+      }
       loadRequestIdRef.current += 1
       loadControllerRef.current?.abort()
       loadControllerRef.current = null
     }
   }, [user, refreshTasks])
 
-  const visiblePage = taskPage?.owner === user ? taskPage.response : null
+  const visiblePage = (
+    taskPage?.owner === user && sameQuery(taskPage.query, query)
+      ? taskPage.response
+      : null
+  )
   const visibleForm = formState?.owner === user ? formState : null
   const tasks = visiblePage?.content ?? []
+  const hasActiveSearchOrFilter = Boolean(
+    query.search || query.status || query.priority,
+  )
+
+  function applyQuery(nextQuery, owner = user) {
+    if (
+      !owner
+      || currentUserRef.current !== owner
+      || sameQuery(queryRef.current, nextQuery)
+    ) {
+      return
+    }
+    queryRef.current = nextQuery
+    setQuery(nextQuery)
+    void refreshTasks(owner, nextQuery)
+  }
+
+  function handleSearchChange(value) {
+    setSearchInput(value)
+    if (searchTimerRef.current !== null) {
+      clearTimeout(searchTimerRef.current)
+    }
+
+    const owner = user
+    searchTimerRef.current = setTimeout(() => {
+      searchTimerRef.current = null
+      if (!owner || currentUserRef.current !== owner) {
+        return
+      }
+      applyQuery({
+        ...queryRef.current,
+        search: value.trim(),
+        page: 0,
+      }, owner)
+    }, 300)
+  }
+
+  function handleResetSearchAndFilters() {
+    if (searchTimerRef.current !== null) {
+      clearTimeout(searchTimerRef.current)
+      searchTimerRef.current = null
+    }
+    setSearchInput('')
+    applyQuery({
+      ...queryRef.current,
+      search: '',
+      status: '',
+      priority: '',
+      page: 0,
+    })
+  }
+
+  function handleFilterChange(key, value) {
+    applyQuery({
+      ...queryRef.current,
+      [key]: value,
+      page: 0,
+    })
+  }
 
   async function handleSaveTask(values, owner) {
     if (
@@ -154,7 +276,7 @@ function TasksPage() {
       setTaskPage(null)
       const action = editingTask ? 'updated' : 'created'
       setMutationNotice(`Task ${action} successfully. Refreshing the list…`)
-      const refreshed = await refreshTasks(owner)
+      const refreshed = await refreshTasks(owner, queryRef.current)
       if (!isMountedRef.current || currentUserRef.current !== owner) {
         return
       }
@@ -204,7 +326,7 @@ function TasksPage() {
       }
       setTaskPage(null)
       setMutationNotice('Task deleted successfully. Refreshing the list…')
-      const refreshed = await refreshTasks(owner)
+      const refreshed = await refreshTasks(owner, queryRef.current)
       if (!isMountedRef.current || currentUserRef.current !== owner) {
         return
       }
@@ -233,7 +355,7 @@ function TasksPage() {
 
   async function handleRetryTasks() {
     const owner = user
-    const refreshed = await refreshTasks(owner)
+    const refreshed = await refreshTasks(owner, queryRef.current)
     if (
       refreshed
       && isMountedRef.current
@@ -296,6 +418,24 @@ function TasksPage() {
         </p>
       )}
 
+      {user && (
+        <TaskControls
+          onPageSizeChange={(size) => handleFilterChange('size', size)}
+          onPriorityChange={(priority) => handleFilterChange('priority', priority)}
+          onReset={handleResetSearchAndFilters}
+          onSearchChange={handleSearchChange}
+          onSortByChange={(sortBy) => handleFilterChange('sortBy', sortBy)}
+          onSortDirectionChange={(direction) => handleFilterChange('direction', direction)}
+          onStatusChange={(status) => handleFilterChange('status', status)}
+          pageSize={query.size}
+          priority={query.priority}
+          search={searchInput}
+          sortBy={query.sortBy}
+          sortDirection={query.direction}
+          status={query.status}
+        />
+      )}
+
       {visibleForm && (
         <TaskForm
           key={visibleForm.task ? `edit-${visibleForm.task.id}` : 'create'}
@@ -330,10 +470,19 @@ function TasksPage() {
           Refreshing tasks…
         </p>
       )}
+      {visiblePage && (
+        <p className="task-result-count" role="status" aria-live="polite">
+          {visiblePage.totalElements} matching {visiblePage.totalElements === 1 ? 'task' : 'tasks'}
+        </p>
+      )}
       {!isLoading && visiblePage && tasks.length === 0 && (
         <div className="task-empty-state" role="status">
-          <h2>No tasks yet</h2>
-          <p>Create a task to get started.</p>
+          <h2>{hasActiveSearchOrFilter ? 'No matching tasks' : 'No tasks yet'}</h2>
+          <p>
+            {hasActiveSearchOrFilter
+              ? 'Try changing your search or filters.'
+              : 'Create a task to get started.'}
+          </p>
         </div>
       )}
       {tasks.length > 0 && (
@@ -344,11 +493,12 @@ function TasksPage() {
           tasks={tasks}
         />
       )}
-      {visiblePage && visiblePage.totalElements > tasks.length && (
-        <p className="task-partial-results" role="status">
-          Showing the first {tasks.length} of {visiblePage.totalElements} tasks.
-          {' '}Additional tasks are available; paging controls are not included yet.
-        </p>
+      {visiblePage && (
+        <TaskPagination
+          isLoading={isLoading}
+          onPageChange={(page) => applyQuery({ ...queryRef.current, page })}
+          page={visiblePage}
+        />
       )}
     </section>
   )
