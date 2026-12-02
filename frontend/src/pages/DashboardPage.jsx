@@ -68,7 +68,6 @@ function DashboardPage() {
     const requestId = ++requestIdRef.current
     requestControllerRef.current = controller
     setIsLoading(true)
-    setLoadError('')
 
     const isCurrentRequest = () => (
       !controller.signal.aborted
@@ -90,6 +89,7 @@ function DashboardPage() {
       }
 
       setStatisticsEntry({ owner, response })
+      setLoadError('')
       return true
     } catch (error) {
       if (!isCurrentRequest()) {
@@ -168,15 +168,22 @@ function DashboardPage() {
       )}
 
       {loadError && (
-        <div className="dashboard-error" role="alert">
-          <p>{loadError}</p>
+        <div
+          className={`dashboard-error${statistics ? ' dashboard-stale-warning' : ''}`}
+          role="alert"
+        >
+          <p>
+            {statistics
+              ? `Dashboard refresh failed. These statistics are from the last successful load and may be out of date. ${loadError}`
+              : loadError}
+          </p>
           <button
             className="dashboard-button dashboard-button-secondary"
             disabled={isLoading}
             onClick={() => void loadStatistics(user)}
             type="button"
           >
-            Retry
+            {statistics ? 'Retry refresh' : 'Retry'}
           </button>
         </div>
       )}

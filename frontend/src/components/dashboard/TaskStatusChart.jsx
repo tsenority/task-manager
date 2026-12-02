@@ -5,9 +5,17 @@ const CHART_CIRCUMFERENCE = 2 * Math.PI * CHART_RADIUS
 
 function TaskStatusChart({ statistics }) {
   const statuses = [
-    { label: 'To do', count: statistics.pendingTasks, color: '#647087' },
-    { label: 'In progress', count: statistics.inProgressTasks, color: '#b47813' },
-    { label: 'Completed', count: statistics.completedTasks, color: '#287044' },
+    { label: 'To do', count: statistics.pendingTasks, className: 'dashboard-status-todo' },
+    {
+      label: 'In progress',
+      count: statistics.inProgressTasks,
+      className: 'dashboard-status-in-progress',
+    },
+    {
+      label: 'Completed',
+      count: statistics.completedTasks,
+      className: 'dashboard-status-completed',
+    },
   ]
 
   if (statistics.totalTasks === 0) {
@@ -48,7 +56,7 @@ function TaskStatusChart({ statistics }) {
             {segments.map((segment) => (
               <circle
                 key={segment.label}
-                className="dashboard-donut-segment"
+                className={`dashboard-donut-segment ${segment.className}`}
                 cx={CHART_CENTER}
                 cy={CHART_CENTER}
                 r={CHART_RADIUS}
@@ -68,8 +76,7 @@ function TaskStatusChart({ statistics }) {
             <li key={status.label}>
               <span
                 aria-hidden="true"
-                className="dashboard-legend-swatch"
-                style={{ backgroundColor: status.color }}
+                className={`dashboard-legend-swatch ${status.className}`}
               />
               <span>{status.label}</span>
               <strong>{status.count}</strong>

@@ -5,16 +5,17 @@
 
 .home-link {
   display: inline-block;
+  min-height: 44px;
   margin-top: 28px;
-  border-radius: 8px;
-  padding: 11px 16px;
-  background: #3157d5;
-  color: #fff;
+  border-radius: var(--radius-sm);
+  padding: 11px var(--space-4);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
   font-size: 14px;
   font-weight: 650;
   text-decoration: none;
 }
 
 .home-link:hover {
-  background: #2446bc;
+  background: var(--color-primary-hover);
 }

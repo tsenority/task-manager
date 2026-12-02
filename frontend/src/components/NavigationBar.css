@@ -2,7 +2,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -10,13 +10,15 @@
 
 .navigation-link {
   display: block;
-  border-radius: 8px;
-  padding: 9px 13px;
-  color: #55627a;
+  min-height: 42px;
+  border-radius: var(--radius-sm);
+  padding: 9px var(--space-3);
+  color: var(--color-text-secondary);
   font-size: 14px;
   font-weight: 600;
   text-decoration: none;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+  overflow-wrap: anywhere;
 }
 
 .navigation-button {
@@ -27,18 +29,34 @@
 }
 
 .navigation-link:hover {
-  background: #edf1fa;
-  color: #17243b;
+  background: var(--color-primary-soft);
+  color: var(--color-text);
 }
 
 .navigation-link.active {
-  background: #3157d5;
-  color: #fff;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
 }
 
 .navigation-link:focus-visible,
 .brand-link:focus-visible,
 .home-link:focus-visible {
-  outline: 3px solid #17243b;
-  outline-offset: 3px;
+  outline-color: var(--color-focus);
+}
+
+@media (max-width: 520px) {
+  .app-header-inner nav {
+    width: 100%;
+  }
+
+  .navigation-list {
+    width: 100%;
+    gap: var(--space-1);
+  }
+
+  .navigation-link {
+    min-height: 44px;
+    padding-right: 10px;
+    padding-left: 10px;
+  }
 }
