@@ -71,11 +71,13 @@ class JwtAuthenticationIntegrationTest {
     @Test
     void registrationAndLoginArePublicAndLoginReturnsSignedJwt() throws Exception {
         mockMvc.perform(post("/api/auth/register")
+                        .header(HttpHeaders.ORIGIN, "http://localhost:8081")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"username":"carol","email":"carol@example.com","password":"correct horse battery"}
                                 """))
                 .andExpect(status().isCreated())
+                .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "http://localhost:8081"))
                 .andExpect(jsonPath("$.password").doesNotExist())
                 .andExpect(jsonPath("$.passwordHash").doesNotExist());
 
@@ -251,6 +253,16 @@ class JwtAuthenticationIntegrationTest {
                         HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS,
                         org.hamcrest.Matchers.containsString("POST")))
                 .andExpect(header().exists(HttpHeaders.ACCESS_CONTROL_ALLOW_HEADERS));
+    }
+
+    @Test
+    void corsRejectsOriginsNotInTheExactAllowList() throws Exception {
+        mockMvc.perform(options("/api/auth/register")
+                        .header(HttpHeaders.ORIGIN, "https://untrusted.example")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "content-type"))
+                .andExpect(status().isForbidden())
+                .andExpect(header().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN));
     }
 
     @Test
