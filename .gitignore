@@ -3,6 +3,7 @@ target/
 .env
 .env.*
 !.env.example
+!.env.prod.example
 *.log
 application-local.properties
 application-local.yml
