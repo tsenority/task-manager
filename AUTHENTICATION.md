@@ -60,9 +60,3 @@ curl.exe -i -H "Authorization: Bearer <accessToken>" -H "Content-Type: applicati
 ```
 
 Tokens expire after 15 minutes and must be replaced by logging in again. Refresh tokens, roles, password recovery, and account-level token revocation are not part of this API.
-
-## Swagger UI
-
-OpenAPI JSON and Swagger UI are disabled unless the `dev` Spring profile is active. In IntelliJ, open **Run > Edit Configurations**, select the Task Manager application configuration, and set **Active profiles** to `dev`. Alternatively, add `-Dspring.profiles.active=dev` to the run configuration's VM options. Start the application with the same required `JWT_SECRET` and database settings, then visit `http://localhost:8080/swagger-ui/index.html`; the JSON specification is at `http://localhost:8080/v3/api-docs`.
-
-Use the public registration and login operations in the Authentication group. Copy the `accessToken` value returned by login, choose **Authorize**, and paste the token without the `Bearer` prefix to try JWT-protected task operations. Swagger UI does not persist authorization between page loads. Do not use shared or production credentials in the UI. The `prod` profile disables both Swagger UI and OpenAPI JSON.
