@@ -138,51 +138,6 @@ jobs:
             exit 1
           fi
 
-      - name: Diagnose GitHub OIDC token claims
-        shell: bash
-        run: |
-          node <<'NODE'
-          (async () => {
-            const requestUrl = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
-            requestUrl.searchParams.set("audience", "sts.amazonaws.com");
-
-            const response = await fetch(requestUrl, {
-              headers: {
-                Authorization: `bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}`,
-              },
-            });
-            if (!response.ok) {
-              throw new Error(`OIDC token request failed with HTTP ${response.status}.`);
-            }
-
-            const tokenResponse = await response.json();
-            const payloadSegment = tokenResponse.value.split(".")[1];
-            if (!payloadSegment) {
-              throw new Error("OIDC token response did not contain a JWT payload.");
-            }
-
-            const payload = JSON.parse(
-              Buffer.from(payloadSegment, "base64url").toString("utf8"),
-            );
-            const claims = {};
-            for (const name of [
-              "sub",
-              "aud",
-              "iss",
-              "ref",
-              "repository",
-              "event_name",
-            ]) {
-              claims[name] = payload[name] ?? null;
-            }
-
-            process.stdout.write(`${JSON.stringify(claims, null, 2)}\n`);
-          })().catch((error) => {
-            console.error(error.message);
-            process.exitCode = 1;
-          });
-          NODE
-
       - name: Configure temporary AWS credentials using GitHub OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -245,9 +200,10 @@ jobs:
           import os
           import re
           import stat
+          import sys
           import tempfile
 
-          path = os.fsencode(__import__("sys").argv[1])
+          path = os.path.abspath(os.fsencode(sys.argv[1]))
           values = {
               b"BACKEND_IMAGE_TAG": os.environ["BACKEND_IMAGE_TAG"].encode("ascii"),
               b"FRONTEND_IMAGE_TAG": os.environ["FRONTEND_IMAGE_TAG"].encode("ascii"),
@@ -442,7 +398,7 @@ jobs:
           import sys
           import tempfile
 
-          path = os.fsencode(sys.argv[1])
+          path = os.path.abspath(os.fsencode(sys.argv[1]))
           values = {
               b"BACKEND_IMAGE_TAG": os.environ["BACKEND_IMAGE_TAG"].encode("ascii"),
               b"FRONTEND_IMAGE_TAG": os.environ["FRONTEND_IMAGE_TAG"].encode("ascii"),
