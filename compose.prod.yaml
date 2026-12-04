@@ -2,7 +2,7 @@ name: task-manager
 
 services:
   frontend:
-    image: tsenor08/task-manager-frontend:1.0.0
+    image: tsenor08/task-manager-frontend:${FRONTEND_IMAGE_TAG:-1.0.0}
     restart: unless-stopped
     depends_on:
       backend:
@@ -13,7 +13,7 @@ services:
       - frontend-network
 
   backend:
-    image: tsenor08/task-manager-backend:1.0.0
+    image: tsenor08/task-manager-backend:${BACKEND_IMAGE_TAG:-1.0.0}
     restart: unless-stopped
     environment:
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env.prod}

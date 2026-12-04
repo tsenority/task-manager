@@ -1,0 +1,503 @@
+name: Deploy production
+
+on:
+  workflow_run:
+    workflows:
+      - CI
+    types:
+      - completed
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deployment
+  cancel-in-progress: false
+
+jobs:
+  verify-current-commit:
+    name: Verify commit is still current on main
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      current: ${{ steps.head.outputs.current }}
+    steps:
+      - name: Skip stale successful CI runs
+        id: head
+        env:
+          CI_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          main_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq '.sha')"
+          if [[ "$CI_SHA" == "$main_sha" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping deployment because this successful CI commit is no longer the head of main."
+          fi
+
+  publish-images:
+    name: Build and publish ${{ matrix.component }}
+    needs: verify-current-commit
+    if: needs.verify-current-commit.outputs.current == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - component: backend
+            image: tsenor08/task-manager-backend
+            context: .
+            dockerfile: Dockerfile
+          - component: frontend
+            image: tsenor08/task-manager-frontend
+            context: ./frontend
+            dockerfile: ./frontend/Dockerfile
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the commit tested by CI
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Verify Docker Hub credentials are configured
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [[ -z "$DOCKERHUB_USERNAME" || -z "$DOCKERHUB_TOKEN" ]]; then
+            echo "::error::Configure DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets."
+            exit 1
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Check whether this immutable image tag already exists
+        id: image-tag
+        env:
+          IMAGE: ${{ matrix.image }}
+          IMAGE_TAG: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:$IMAGE_TAG" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and publish ${{ matrix.component }} image
+        if: steps.image-tag.outputs.exists != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ matrix.image }}:${{ github.event.workflow_run.head_sha }}
+
+  deploy:
+    name: Deploy and verify production
+    needs:
+      - verify-current-commit
+      - publish-images
+    if: needs.verify-current-commit.outputs.current == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Verify AWS deployment variables are configured
+        env:
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          WORKFLOW_REF: ${{ github.ref }}
+        run: |
+          if [[ -z "$AWS_ROLE_ARN" || -z "$AWS_REGION" || -z "$EC2_INSTANCE_ID" ]]; then
+            echo "::error::Configure AWS_ROLE_ARN, AWS_REGION, and EC2_INSTANCE_ID repository variables."
+            exit 1
+          fi
+          if [[ "$WORKFLOW_REF" != "refs/heads/main" ]]; then
+            echo "::error::The CD workflow must run from the main branch to satisfy the main-only AWS OIDC trust policy."
+            exit 1
+          fi
+
+      - name: Configure temporary AWS credentials using GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Deploy and verify exact CI-verified image tags with SSM
+        env:
+          EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          IMAGE_TAG: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The CI run did not provide a valid commit SHA."
+            exit 1
+          fi
+
+          REMOTE_SCRIPT="$(cat <<'REMOTE'
+          #!/bin/bash
+          set -Eeuo pipefail
+          cd /home/ec2-user/task-manager
+
+          if [[ ! -f compose.prod.yaml || ! -f .env.prod ]]; then
+            echo "Production compose file or environment file is missing."
+            exit 1
+          fi
+
+          readarray -t previous_tags < <(python3 - .env.prod <<'PY'
+          import re
+          import sys
+
+          path = sys.argv[1]
+          keys = ("BACKEND_IMAGE_TAG", "FRONTEND_IMAGE_TAG")
+          tags = {}
+          pattern = re.compile(r"^\s*(?:export\s+)?(" + "|".join(keys) + r")\s*=\s*(.*?)\s*$")
+
+          with open(path, encoding="utf-8") as environment:
+              for line in environment:
+                  match = pattern.match(line)
+                  if match is None:
+                      continue
+                  value = match.group(2)
+                  if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                      value = value[1:-1]
+                  if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", value):
+                      raise SystemExit("Invalid existing image tag in .env.prod.")
+                  tags[match.group(1)] = value
+
+          print(tags.get("BACKEND_IMAGE_TAG", "1.0.0"))
+          print(tags.get("FRONTEND_IMAGE_TAG", "1.0.0"))
+          PY
+          )
+          PREVIOUS_BACKEND_TAG="${previous_tags[0]}"
+          PREVIOUS_FRONTEND_TAG="${previous_tags[1]}"
+          IMAGE_TAG="__IMAGE_TAG__"
+          update_image_tags() {
+            BACKEND_IMAGE_TAG="$1" FRONTEND_IMAGE_TAG="$2" python3 - .env.prod <<'PY'
+          import os
+          import re
+          import stat
+          import tempfile
+
+          path = os.fsencode(__import__("sys").argv[1])
+          values = {
+              b"BACKEND_IMAGE_TAG": os.environ["BACKEND_IMAGE_TAG"].encode("ascii"),
+              b"FRONTEND_IMAGE_TAG": os.environ["FRONTEND_IMAGE_TAG"].encode("ascii"),
+          }
+          if any(re.fullmatch(rb"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", value) is None for value in values.values()):
+              raise SystemExit("Refusing to write an invalid image tag.")
+
+          original_stat = os.stat(path)
+          with open(path, "rb") as environment:
+              lines = environment.readlines()
+
+          pattern = re.compile(rb"^\s*(?:export\s+)?(BACKEND_IMAGE_TAG|FRONTEND_IMAGE_TAG)\s*=")
+          written = set()
+          updated = []
+          newline = next((b"\r\n" if line.endswith(b"\r\n") else b"\n"
+                          for line in lines if line.endswith((b"\n", b"\r"))), b"\n")
+          for line in lines:
+              match = pattern.match(line)
+              if match is None:
+                  updated.append(line)
+                  continue
+              key = match.group(1)
+              if key in written:
+                  continue
+              line_ending = b"\r\n" if line.endswith(b"\r\n") else b"\n" if line.endswith(b"\n") else b""
+              updated.append(key + b"=" + values[key] + line_ending)
+              written.add(key)
+
+          for key in values:
+              if key not in written:
+                  if updated and not updated[-1].endswith((b"\n", b"\r")):
+                      updated[-1] += newline
+                  updated.append(key + b"=" + values[key] + newline)
+
+          directory = os.path.dirname(path)
+          descriptor, temporary = tempfile.mkstemp(prefix=b".env.prod.", dir=directory)
+          try:
+              os.fchown(descriptor, original_stat.st_uid, original_stat.st_gid)
+              os.fchmod(descriptor, stat.S_IMODE(original_stat.st_mode))
+              with os.fdopen(descriptor, "wb") as target:
+                  target.writelines(updated)
+                  target.flush()
+                  os.fsync(target.fileno())
+              os.replace(temporary, path)
+              directory_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+              try:
+                  os.fsync(directory_fd)
+              finally:
+                  os.close(directory_fd)
+          finally:
+              if os.path.exists(temporary):
+                  os.unlink(temporary)
+          PY
+          }
+
+          rollback_previous_images() {
+            local result=0
+            trap - ERR
+            set +e
+            echo "Deployment failed; attempting to restore the previous application images."
+            BACKEND_IMAGE_TAG="$PREVIOUS_BACKEND_TAG" \
+              FRONTEND_IMAGE_TAG="$PREVIOUS_FRONTEND_TAG" \
+              docker compose --env-file .env.prod -f compose.prod.yaml pull backend frontend \
+                >/dev/null 2>&1 || true
+            BACKEND_IMAGE_TAG="$PREVIOUS_BACKEND_TAG" \
+              FRONTEND_IMAGE_TAG="$PREVIOUS_FRONTEND_TAG" \
+              docker compose --env-file .env.prod -f compose.prod.yaml up \
+                -d --no-deps --force-recreate --pull never backend frontend \
+                >/dev/null 2>&1 || result=$?
+            if [[ "$result" -eq 0 ]]; then
+              update_image_tags "$PREVIOUS_BACKEND_TAG" "$PREVIOUS_FRONTEND_TAG" \
+                >/dev/null 2>&1 || result=$?
+            fi
+            if [[ "$result" -eq 0 ]]; then
+              echo "Previous application images were restored."
+            else
+              echo "Automatic application rollback failed; manual rollback is required."
+            fi
+            exit 1
+          }
+          trap rollback_previous_images ERR
+
+          printf 'PREVIOUS_IMAGE_TAGS=%s,%s\n' "$PREVIOUS_BACKEND_TAG" "$PREVIOUS_FRONTEND_TAG"
+
+          BACKEND_IMAGE_TAG="$PREVIOUS_BACKEND_TAG" \
+            FRONTEND_IMAGE_TAG="$PREVIOUS_FRONTEND_TAG" \
+            docker compose --env-file .env.prod -f compose.prod.yaml pull backend frontend
+          BACKEND_IMAGE_TAG="$IMAGE_TAG" \
+            FRONTEND_IMAGE_TAG="$IMAGE_TAG" \
+            docker compose --env-file .env.prod -f compose.prod.yaml pull backend frontend
+          BACKEND_IMAGE_TAG="$IMAGE_TAG" \
+            FRONTEND_IMAGE_TAG="$IMAGE_TAG" \
+            docker compose --env-file .env.prod -f compose.prod.yaml up \
+              -d --no-deps --force-recreate --pull never backend frontend
+
+          ready=false
+          for attempt in $(seq 1 30); do
+            status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+              --max-time 5 http://127.0.0.1:8081/api/tasks 2>/dev/null || true)"
+            if [[ "$status" == "401" || "$status" == "200" ]]; then
+              ready=true
+              break
+            fi
+            sleep 5
+          done
+
+          if [[ "$ready" != "true" ]]; then
+            echo "Backend readiness check failed after 30 attempts (last HTTP status: ${status:-no response})."
+            rollback_previous_images
+          fi
+
+          update_image_tags "$IMAGE_TAG" "$IMAGE_TAG"
+          trap - ERR
+          echo "Backend readiness passed and image tags were saved in .env.prod."
+          REMOTE
+          )"
+          REMOTE_SCRIPT="${REMOTE_SCRIPT//__IMAGE_TAG__/$IMAGE_TAG}"
+          PARAMETERS="$(jq -n --arg script "$REMOTE_SCRIPT" \
+            '{commands: [$script], executionTimeout: ["1800"]}')"
+
+          COMMAND_ID="$(aws ssm send-command \
+            --instance-ids "$EC2_INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --comment "Deploy task-manager commit $IMAGE_TAG" \
+            --parameters "$PARAMETERS" \
+            --query 'Command.CommandId' \
+            --output text)"
+          echo "SSM deployment command: $COMMAND_ID"
+
+          wait_for_ssm() {
+            local command_id="$1"
+            local status="Pending"
+            for attempt in $(seq 1 190); do
+              status="$(aws ssm get-command-invocation \
+                --command-id "$command_id" \
+                --instance-id "$EC2_INSTANCE_ID" \
+                --query 'Status' \
+                --output text 2>/dev/null || true)"
+              case "$status" in
+                Success)
+                  echo "SSM command completed successfully."
+                  return 0
+                  ;;
+                Failed|TimedOut|Cancelled|Cancelling|DeliveryTimedOut|ExecutionTimedOut|Undeliverable|Terminated|InvalidPlatform)
+                  echo "::error::SSM command failed with status '$status'. Command ID: $command_id."
+                  return 1
+                  ;;
+              esac
+              sleep 10
+            done
+            echo "::error::Timed out waiting for SSM command $command_id; last status: $status."
+            return 1
+          }
+
+          previous_tags_from_output() {
+            local output marker
+            output="$(aws ssm get-command-invocation \
+              --command-id "$1" \
+              --instance-id "$EC2_INSTANCE_ID" \
+              --query 'StandardOutputContent' \
+              --output text 2>/dev/null || true)"
+            marker="$(printf '%s\n' "$output" | sed -n 's/^PREVIOUS_IMAGE_TAGS=//p' | tail -n 1)"
+            if [[ "$marker" =~ ^([A-Za-z0-9_][A-Za-z0-9_.-]{0,127}),([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})$ ]]; then
+              PREVIOUS_BACKEND_TAG="${BASH_REMATCH[1]}"
+              PREVIOUS_FRONTEND_TAG="${BASH_REMATCH[2]}"
+              return 0
+            fi
+            return 1
+          }
+
+          restore_previous_images() {
+            local rollback_script rollback_parameters rollback_command_id
+            rollback_script="$(cat <<'REMOTE'
+          #!/bin/bash
+          set -Eeuo pipefail
+          cd /home/ec2-user/task-manager
+          BACKEND_IMAGE_TAG="__PREVIOUS_BACKEND_TAG__" \
+            FRONTEND_IMAGE_TAG="__PREVIOUS_FRONTEND_TAG__" \
+            docker compose --env-file .env.prod -f compose.prod.yaml pull backend frontend \
+              >/dev/null 2>&1 || true
+          BACKEND_IMAGE_TAG="__PREVIOUS_BACKEND_TAG__" \
+            FRONTEND_IMAGE_TAG="__PREVIOUS_FRONTEND_TAG__" \
+            docker compose --env-file .env.prod -f compose.prod.yaml up \
+              -d --no-deps --force-recreate --pull never backend frontend
+
+          BACKEND_IMAGE_TAG="__PREVIOUS_BACKEND_TAG__" \
+            FRONTEND_IMAGE_TAG="__PREVIOUS_FRONTEND_TAG__" \
+            python3 - .env.prod <<'PY'
+          import os
+          import re
+          import stat
+          import sys
+          import tempfile
+
+          path = os.fsencode(sys.argv[1])
+          values = {
+              b"BACKEND_IMAGE_TAG": os.environ["BACKEND_IMAGE_TAG"].encode("ascii"),
+              b"FRONTEND_IMAGE_TAG": os.environ["FRONTEND_IMAGE_TAG"].encode("ascii"),
+          }
+          original_stat = os.stat(path)
+          with open(path, "rb") as environment:
+              lines = environment.readlines()
+
+          pattern = re.compile(rb"^\s*(?:export\s+)?(BACKEND_IMAGE_TAG|FRONTEND_IMAGE_TAG)\s*=")
+          written = set()
+          updated = []
+          newline = next((b"\r\n" if line.endswith(b"\r\n") else b"\n"
+                          for line in lines if line.endswith((b"\n", b"\r"))), b"\n")
+          for line in lines:
+              match = pattern.match(line)
+              if match is None:
+                  updated.append(line)
+                  continue
+              key = match.group(1)
+              if key in written:
+                  continue
+              line_ending = b"\r\n" if line.endswith(b"\r\n") else b"\n" if line.endswith(b"\n") else b""
+              updated.append(key + b"=" + values[key] + line_ending)
+              written.add(key)
+
+          for key in values:
+              if key not in written:
+                  if updated and not updated[-1].endswith((b"\n", b"\r")):
+                      updated[-1] += newline
+                  updated.append(key + b"=" + values[key] + newline)
+
+          descriptor, temporary = tempfile.mkstemp(prefix=b".env.prod.", dir=os.path.dirname(path))
+          try:
+              os.fchown(descriptor, original_stat.st_uid, original_stat.st_gid)
+              os.fchmod(descriptor, stat.S_IMODE(original_stat.st_mode))
+              with os.fdopen(descriptor, "wb") as target:
+                  target.writelines(updated)
+                  target.flush()
+                  os.fsync(target.fileno())
+              os.replace(temporary, path)
+              directory_fd = os.open(os.path.dirname(path), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+              try:
+                  os.fsync(directory_fd)
+              finally:
+                  os.close(directory_fd)
+          finally:
+              if os.path.exists(temporary):
+                  os.unlink(temporary)
+          PY
+          echo "Previous application image tags have been restored."
+          REMOTE
+          )"
+            rollback_script="${rollback_script//__PREVIOUS_BACKEND_TAG__/$PREVIOUS_BACKEND_TAG}"
+            rollback_script="${rollback_script//__PREVIOUS_FRONTEND_TAG__/$PREVIOUS_FRONTEND_TAG}"
+            rollback_parameters="$(jq -n --arg script "$rollback_script" \
+              '{commands: [$script], executionTimeout: ["1800"]}')"
+            rollback_command_id="$(aws ssm send-command \
+              --instance-ids "$EC2_INSTANCE_ID" \
+              --document-name AWS-RunShellScript \
+              --comment "Restore previous task-manager application image tags" \
+              --parameters "$rollback_parameters" \
+              --query 'Command.CommandId' \
+              --output text)"
+            echo "SSM rollback command: $rollback_command_id"
+            wait_for_ssm "$rollback_command_id"
+          }
+
+          if ! wait_for_ssm "$COMMAND_ID"; then
+            if previous_tags_from_output "$COMMAND_ID"; then
+              if ! restore_previous_images; then
+                echo "::error::Automatic rollback failed. Use the documented manual rollback procedure."
+              fi
+            else
+              echo "::error::Previous image tags were unavailable; automatic rollback could not be requested."
+            fi
+            echo "::error::Deployment failed. Check SSM Run Command status for command $COMMAND_ID; command output is intentionally not copied to workflow logs."
+            exit 1
+          fi
+
+          if ! previous_tags_from_output "$COMMAND_ID"; then
+            echo "::error::Deployment succeeded but its prior image tags could not be retrieved for recovery."
+            exit 1
+          fi
+
+          url="https://taskmanager-norbu.duckdns.org/"
+          https_ready=false
+          for attempt in $(seq 1 12); do
+            if curl --fail --silent --show-error --output /dev/null --max-time 10 "$url"; then
+              https_ready=true
+              break
+            fi
+            sleep 10
+          done
+
+          if [[ "$https_ready" != "true" ]]; then
+            echo "::error::Production HTTPS remained unavailable after 12 attempts: $url"
+            if ! restore_previous_images; then
+              echo "::error::Automatic rollback failed. Use the documented manual rollback procedure."
+            fi
+            exit 1
+          fi
+
+          echo "Production HTTPS check passed."
