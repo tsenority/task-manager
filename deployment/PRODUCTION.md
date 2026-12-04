@@ -50,19 +50,27 @@ trailing slash:
 CORS_ALLOWED_ORIGINS=https://taskmanager-norbu.duckdns.org
 ```
 
-Then start the stack:
+The production Docker commands below use `sudo`, matching the existing EC2
+deployment where Docker is administered as root:
 
 ```sh
-docker compose -f compose.prod.yaml --env-file .env.prod up -d
-docker compose -f compose.prod.yaml --env-file .env.prod ps
+sudo docker compose -f compose.prod.yaml --env-file .env.prod up -d
+sudo docker compose -f compose.prod.yaml --env-file .env.prod ps
 ```
+
+The Compose file defaults to the existing `1.0.0` image tags when
+`BACKEND_IMAGE_TAG` and `FRONTEND_IMAGE_TAG` are absent. CD writes the
+successfully deployed immutable commit tags into `.env.prod`, so later Compose
+commands continue to use those same versions. It updates only those two entries
+atomically, removes duplicate tag entries, and preserves all other environment
+values, credentials, ownership, and file permissions.
 
 When an environment value changes, Compose must recreate the affected
 container to apply it. In particular, after changing `CORS_ALLOWED_ORIGINS`,
 recreate the backend:
 
 ```sh
-docker compose -f compose.prod.yaml --env-file .env.prod up -d --force-recreate backend
+sudo docker compose -f compose.prod.yaml --env-file .env.prod up -d --force-recreate backend
 ```
 
 ## Install and configure Nginx
@@ -141,13 +149,135 @@ sudo certbot renew --dry-run
 The dry run verifies renewal without replacing the live certificate. Certbot's
 Nginx integration reloads Nginx when it renews a certificate.
 
+## Continuous deployment
+
+`.github/workflows/cd.yml` runs only after a successful `CI` workflow run caused
+by a push to `main`. The CI workflow named `CI` must exist on the default branch
+for GitHub's `workflow_run` trigger to fire. Stale successful runs are skipped
+if their commit is no longer the head of `main`. The workflow checks out the
+CI run's exact commit, builds and publishes both images tagged with its full
+commit SHA for `linux/amd64`, then uses GitHub OIDC temporary credentials and
+AWS Systems Manager Run Command to deploy. Configure the GitHub repository
+variables `AWS_ROLE_ARN`, `AWS_REGION`, and `EC2_INSTANCE_ID`, and the
+repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`. The EC2 instance
+must be online and registered as an SSM managed node.
+
+Before enabling the workflow:
+
+- Configure the AWS IAM OIDC provider for `token.actions.githubusercontent.com`
+  and trust only this repository's `main` branch subject
+  (`repo:tsenority/task-manager:ref:refs/heads/main`, or the equivalent subject
+  format configured for this repository). `workflow_run` executes the CD
+  workflow from the repository default branch; the job also checks that its
+  `GITHUB_REF` is `refs/heads/main` before requesting OIDC credentials. Keep
+  `main` as the default branch for a main-only IAM trust policy. The assumed
+  role needs `ssm:SendCommand` limited to the EC2 instance and regional
+  `AWS-RunShellScript` document, and `ssm:GetCommandInvocation` for polling.
+  Do not grant broad EC2, SSM, or long-term credential permissions.
+- Attach an EC2 instance profile that allows Systems Manager connectivity
+  (normally `AmazonSSMManagedInstanceCore`), and ensure the SSM agent is running.
+- Ensure `/home/ec2-user/task-manager` contains `compose.prod.yaml` and the
+  private `.env.prod`. SSM Run Command executes as root and runs Docker
+  directly, matching the existing `sudo docker compose` deployment; it does
+  not depend on `ec2-user` Docker group membership. Compose deploys only the
+  backend and frontend; it does not recreate MySQL, alter the persistent
+  database volume, or change Nginx/certificates.
+- The Docker Hub repositories are expected to be public, so the EC2 instance
+  needs no registry login. If either repository is private, provision
+  read-only Docker Hub credentials for the root Docker client on the instance
+  using a secure method before deployment. Do not send registry credentials
+  through SSM or put them in `.env.prod`. The GitHub Docker Hub credentials
+  are used only to publish images.
+- Enable immutable tags for full 40-character lowercase commit SHA tags in both
+  Docker Hub repositories. The workflow publishes `linux/amd64` images so they
+  match the x86_64 EC2 host.
+
+The workflow waits for SSM completion, retries the backend readiness probe
+through the frontend proxy, and then retries a public HTTPS check. Only after
+backend readiness succeeds does it atomically persist both new image tags in
+`.env.prod`. Failed deployments attempt to restore the previous application
+containers; if the public HTTPS check fails after the tags were saved, the
+workflow requests an SSM rollback and restores the previous persistent tags.
+The workflow reports command IDs and statuses but does not copy SSM output into
+GitHub logs.
+
+### Rollback
+
+Use the previous backend and frontend tags from the last known-good deployment.
+The tags are stored in `.env.prod`; update them atomically before recreating
+only the application containers. This example replaces the two tag entries
+without changing other environment values or duplicating entries:
+
+```sh
+cd /home/ec2-user/task-manager
+sudo python3 - .env.prod <previous-backend-tag> <previous-frontend-tag> <<'PY'
+import os
+import re
+import stat
+import sys
+import tempfile
+
+path = os.fsencode(sys.argv[1])
+values = {
+    b"BACKEND_IMAGE_TAG": sys.argv[2].encode("ascii"),
+    b"FRONTEND_IMAGE_TAG": sys.argv[3].encode("ascii"),
+}
+if any(re.fullmatch(rb"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", value) is None for value in values.values()):
+    raise SystemExit("Invalid image tag.")
+original_stat = os.stat(path)
+with open(path, "rb") as source:
+    lines = source.readlines()
+pattern = re.compile(rb"^\s*(?:export\s+)?(BACKEND_IMAGE_TAG|FRONTEND_IMAGE_TAG)\s*=")
+updated, written = [], set()
+newline = next((b"\r\n" if line.endswith(b"\r\n") else b"\n" for line in lines if line.endswith((b"\n", b"\r"))), b"\n")
+for line in lines:
+    match = pattern.match(line)
+    if match is None:
+        updated.append(line)
+        continue
+    key = match.group(1)
+    if key in written:
+        continue
+    ending = b"\r\n" if line.endswith(b"\r\n") else b"\n" if line.endswith(b"\n") else b""
+    updated.append(key + b"=" + values[key] + ending)
+    written.add(key)
+for key in values:
+    if key not in written:
+        if updated and not updated[-1].endswith((b"\n", b"\r")):
+            updated[-1] += newline
+        updated.append(key + b"=" + values[key] + newline)
+descriptor, temporary = tempfile.mkstemp(prefix=b".env.prod.", dir=os.path.dirname(path))
+try:
+    os.fchown(descriptor, original_stat.st_uid, original_stat.st_gid)
+    os.fchmod(descriptor, stat.S_IMODE(original_stat.st_mode))
+    with os.fdopen(descriptor, "wb") as target:
+        target.writelines(updated)
+        target.flush()
+        os.fsync(target.fileno())
+    os.replace(temporary, path)
+finally:
+    if os.path.exists(temporary):
+        os.unlink(temporary)
+PY
+
+sudo docker compose --env-file .env.prod -f compose.prod.yaml pull backend frontend
+sudo docker compose --env-file .env.prod -f compose.prod.yaml up \
+  -d --no-deps --force-recreate backend frontend
+```
+
+Replace both placeholders with the actual prior image tags (they may differ).
+The `sudo` commands preserve the file's existing owner and permissions. This
+leaves all other `.env.prod` values, MySQL, its persistent volume, host Nginx,
+and HTTPS certificates unchanged. Re-run the production verification commands
+below after rollback.
+
 ## Verify and troubleshoot
 
 Run these checks on the instance:
 
 ```sh
-docker compose -f compose.prod.yaml --env-file .env.prod ps
-docker compose -f compose.prod.yaml --env-file .env.prod logs --tail=100 frontend backend mysql
+sudo docker compose -f compose.prod.yaml --env-file .env.prod ps
+sudo docker compose -f compose.prod.yaml --env-file .env.prod logs --tail=100 frontend backend mysql
 sudo systemctl status nginx --no-pager
 sudo nginx -t
 sudo journalctl -u nginx -n 100 --no-pager
